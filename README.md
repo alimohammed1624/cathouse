@@ -147,7 +147,8 @@ separately, use Pi's `/login` in a room or run `cathouse entertain ~/code/my-app
 With none of these, OpenCode starts on its own free hosted model.
 Settings and history stay in `~/.t3-cathouse/pi` and `~/.t3-cathouse/opencode`.
 
-A folder always gets the same container. To run several agents on one project, give each its own Git
+A folder always gets the same container. Claude Code and Codex can use it together, and so can Pi and
+OpenCode, but not one of each at the same moment. To run several agents on one project, give each its own Git
 worktree, beside the project instead of inside it: two running sessions can't have the same files open.
 The other commands take the same folder, or a session name from `cathouse lineup`:
 

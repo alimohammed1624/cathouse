@@ -141,6 +141,10 @@ check "a private folder that's a repository isn't shared from inside" "$(HOME=$W
 check "warmup starts a Git project's first session" "$($C warmup "$W/one" 2>&1; $C lineup | grep -c "/one$")" "$($C name "folder:$W/one")
 1"
 "$C" rm "$W/one"
+mkdir "$W/alpha" "$W/bravo"; "$C" warmup "red$X" "$W/alpha" >/dev/null; "$C" warmup "blue$X" "$W/bravo" >/dev/null
+check "a named session keeps its folder" "$($C warmup "red$X" "$W/bravo" 2>&1; incus config device get "$($C name "red$X")" work path </dev/null)" "belongs to ~${W#"$HOME"}/alpha. Leave out the name to use this folder's own:  cathouse warmup <folder>
+$W/alpha"
+"$C" rm "red$X"; "$C" rm "blue$X"
 mkdir "$W/notes"; "$C" warmup "n1$X" "$W/notes" >/dev/null
 check "named sessions can't share files either" "$($C warmup "n2$X" "$W/notes" 2>&1)" "another session is already open on these files"
 check "and a refused one leaves nothing behind" "$($C lineup | grep -c /notes)" "1"
@@ -291,6 +295,14 @@ RUN: $guard && cat /proc/sys/kernel/hostname > host && cp host /tmp/$agent-$X &&
   check "$agent refuses the shared checkout" "$(cat "$W/int")" refused
   check "$agent gets the image and interrupt stops the process" "$(cat "$W/int")" stopped
 done
+# The uninstaller, let loose on a copy with everything outside it faked: "delete history" never touches a working copy.
+u=$W/un; copy=$u/t3/worktrees/repo/tree; mkdir -p "$u/fake" "$u/home" "$u/t3/claude" "$copy/empty" "$u/t3/worktrees/gone"
+for c in incus systemctl sudo loginctl; do printf '#!/bin/sh\nexit 0\n' >"$u/fake/$c"; chmod +x "$u/fake/$c"; done
+git -C "$copy" init -q nested; echo draft >"$copy/nested/draft"; list() { (cd "$copy" && find . | sort | sha256sum); }; before=$(list)
+HOME=$u/home PATH=$u/fake:$PATH CATHOUSE_T3_HOME=$u/t3 XDG_RUNTIME_DIR=$u/run CATHOUSE_YES=1 CATHOUSE_HISTORY=1 sh "${C%/bin/*}/uninstall.sh" </dev/null >/dev/null 2>&1
+check "uninstalling leaves working copies exactly as they were" "$(list) $(git -C "$copy/nested" status -s)" "$before ?? draft"
+check "and still removes the history" "$(ls "$u/t3")" "worktrees"
+
 # Closing a chat, or losing its wrapper, must also stop what it runs in the container.
 n=$("$C" name "$p"); mkfifo "$W/in"
 for sig in TERM KILL; do

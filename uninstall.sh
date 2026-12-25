@@ -35,7 +35,7 @@ if [ -n "$mac" ]; then
     [ "$ALL" = 1 ] || exit 0
     for d in $HISTORY; do rm -rf ".t3-cathouse/$d"; done
     rm -rf .local .cache .npm .t3 .claude .claude.json .codex .pi .opencode .bash* .profile .sudo_as_admin_successful
-    find .config .t3-cathouse -depth -type d -empty -delete 2>/dev/null
+    rmdir .config .t3-cathouse/worktrees/* .t3-cathouse/worktrees .t3-cathouse 2>/dev/null   # never looks inside a working copy
     ls -A >/home/kept/.left; [ "$(cat .left)" = .left ] || { rm .left; exit 9; }' >/dev/null 2>&1 && code=0 || code=$?
   if [ "$history" = 1 ] && [ "$code" = 0 ]; then
     docker volume rm cathouse-home >/dev/null 2>&1 || true
@@ -68,7 +68,7 @@ rm -f "$HOME/.local/bin/cathouse"
 for d in $KEYS; do rm -rf "${T3_HOME:?}/$d"; done
 if [ "$history" = 1 ]; then
   for d in $HISTORY; do rm -rf "${T3_HOME:?}/$d"; done
-  find "$T3_HOME" -depth -type d -empty -delete 2>/dev/null || true
+  rmdir "$T3_HOME"/worktrees/* "$T3_HOME/worktrees" "$T3_HOME" 2>/dev/null || true   # only if empty; never looks inside a working copy
   [ ! -d "$T3_HOME" ] || say "kept $T3_HOME, because it still holds chats' working copies."
 else
   say "agent history, sign-ins and chats stay in $T3_HOME."

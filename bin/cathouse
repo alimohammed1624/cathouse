@@ -300,7 +300,14 @@ start() { # thread-id cwd
       if [ -n "${profile:-}" ] && [ "${was:-plan}" != "$profile" ] && pgrep -u "$(id -u)" -f "^incus exec $n " >/dev/null; then
         die "another agent is still running in this session. Wait for it to finish, or give each agent its own Git worktree."; exit 1
       fi
+      # A session keeps its folder. Only T3 Code moves a chat to another worktree, or somebody a project to another place.
+      scope=$(incus config get "$n" user.cathouse.scope </dev/null) || exit 1; moved=
+      if [ -d "$scope" ] && [[ $cwd/ != "$scope"/* ]]; then
+        [ "${T3CODE_THREAD_ID:-}" = "$1" ] || { die "the session $1 belongs to ${scope/#"$HOME"/\~}. Leave out the name to use this folder's own:  cathouse warmup <folder>"; exit 1; }
+        moved=1
+      fi
       sync_mounts "$n" "$cwd" && sync_gateways "$n" || exit 1
+      [ -z "$moved" ] || alone "$n" || { halt "$n"; exit 1; }
     fi
     if [ -n "${OPENCODE_PASSWORD:-}" ] && [ "${profile:-}" = api ] && ! devices_of "$n" | grep -x ocapi >/dev/null; then
       q config device add "$n" ocapi proxy listen="unix:$RUN/$n.sock" connect=tcp:127.0.0.1:49491 uid="$(id -u)" mode=0600 || exit 1
@@ -309,8 +316,8 @@ start() { # thread-id cwd
       exec 8>"$RUN/start.lock"; flock 8
       [ "${T3CODE_THREAD_ID:-}" != "$1" ] || q config set "$n" user.cathouse.chat=true || exit 1
       alone "$n" && make_room || { [ -z "$made" ] || q delete -f "$n"; exit 1; }
-      q start "$n" 2>/dev/null || { sleep 3; q start "$n"; } || {
-        q stop -f "$n" 2>/dev/null
+      why=$(q start "$n" 2>&1) || { sleep 3; why=$(q start "$n" 2>&1); } || {
+        q stop -f "$n" 2>/dev/null; storage_full || echo "$why" >&2
         failed "this session's container couldn't start. A fresh one may help:  cathouse freshenup $n"; exit 1; }   # Incus may still be starting after a reboot
       networked "$n" || exit 1
     fi
@@ -407,7 +414,7 @@ lineup() {
     while IFS=$'\t' read -r n state mem cwd; do
       if [[ $cwd == "$T3_HOME"/worktrees/* ]]; then cwd=${cwd#"$T3_HOME/worktrees/"}; cwd=${cwd%-????????????????}; fi
       cwd=${cwd/#"$HOME"/\~}
-      ports=; for f in "$RUN/ports/$n-"*.at; do [ ! -e "$f" ] || ports+="${ports:+ }localhost:$(<"$f")"; done
+      ports=; [ "$state" != running ] || for f in "$RUN/ports/$n-"*.at; do [ ! -e "$f" ] || ports+="${ports:+ }localhost:$(<"$f")"; done
       echo "$n|$state|$mem|${ports:--}|$cwd"
     done < <(incus list '^cathouse-[0-9a-f]{12}$' -f json </dev/null | jq -r '.[] | [.name, (.status | ascii_downcase),
       (.state.memory.usage // 0 | if . > 0 then "\(. / 1048576 | floor)MiB" else "-" end), .config["user.cathouse.cwd"] // "-"] | join("\t")')
