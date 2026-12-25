@@ -44,7 +44,7 @@ if [ -n "$PI" ]; then
   ln -s "$entry" "$APP/bin/pi-real"
   mkdir -p -m 700 "$T3_HOME/pi"
 fi
-if [ -n "$OPENCODE" ] && ! "$OPENCODE" --version </dev/null | grep -Eq '(^| )v?2\.'; then
+if [ -n "$OPENCODE" ] && ! "$OPENCODE" --version </dev/null | grep -E '(^| )v?2\.' >/dev/null; then
   echo "Skipping OpenCode. Install OpenCode 2 from opencode.ai." >&2
   OPENCODE=
 fi
@@ -121,7 +121,7 @@ fi
 # Also upgrade an existing Claude-only installation. Ubuntu's AppArmor
 # profiles let bubblewrap create the namespaces for sandboxed Codex turns.
 if [ -n "$CODEX" ]; then
-  if ! incus snapshot list cathouse-base -c n -f csv </dev/null | grep -qx codex; then
+  if ! incus snapshot list cathouse-base -c n -f csv </dev/null | grep -x codex >/dev/null; then
     incus start cathouse-base </dev/null
     trap 'incus stop -f cathouse-base </dev/null' ERR
     incus exec cathouse-base --env DEBIAN_FRONTEND=noninteractive -- bash -ec '

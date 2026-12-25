@@ -16,7 +16,7 @@ trap cleanup EXIT
 mkdir "$W/repo"; git -C "$W/repo" init -q -b main; git -C "$W/repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
 t3 project add --base-dir "$B" "$W/repo" </dev/null >/dev/null
 
-P='(python3 -m http.server 3000 >/dev/null 2>&1 &); sleep 1; curl -s -o /dev/null -w "port=%{http_code}" localhost:3000; docker info --format " docker={{.ServerVersion}}"'
+P='(python3 -m http.server 3000 >/dev/null 2>&1 &); curl -s --retry 15 --retry-delay 1 --retry-connrefused -o /dev/null -w "port=%{http_code}" localhost:3000; docker info --format " docker={{.ServerVersion}}"'
 new "a$X" "CODEWORD-a$X
 RUN: $P" >"$W/1" & new "b$X" "CODEWORD-b$X
 RUN: $P" >"$W/2" & wait

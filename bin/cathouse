@@ -40,15 +40,25 @@ IDLE=${CATHOUSE_IDLE:-1800}           # seconds without activity before a contai
 MAX=${CATHOUSE_MAX_RUNNING:-3}        # containers running at once
 RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cathouse
 umask 077; mkdir -p "$RUN"
+# With pipefail, `| grep -q` can fail on a match, by closing the pipe on a command that is still writing.
 
 # Bash ignores `set -e` inside functions called from a condition, so failures are passed up explicitly.
 die() { echo "cathouse: $*" >&2; return 1; }
 name_of() { [[ $1 =~ ^cathouse-[0-9a-f]{12}$ ]] && printf %s "$1" || printf 'cathouse-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
-q() { incus "$@" </dev/null >/dev/null; }
+q() { # incus, quietly; tries again if something else, such as cathouse-ports, changed the same container just then
+  local err
+  for _ in 1 2 3 4 5 6; do
+    err=$(incus "$@" </dev/null 2>&1 >/dev/null) && return
+    [[ $err == *"ETag doesn't match"* ]] || break
+    sleep 0.2
+  done
+  echo "$err" >&2; return 1
+}
 halt() { # container; asks nicely first
   [ "$(status_of "$1")" != STOPPED ] || return 0
   q stop "$1" --timeout 15 2>/dev/null || q stop -f "$1"
 }
+devices_of() { incus list "^$1\$" -f json </dev/null | jq -r '.[].devices | keys[]'; }   # `config device list` draws a table since Incus 7
 status_of() { incus list "^$1\$" -c s -f csv </dev/null; }
 
 mounts_for() { # cwd container -> lines of: device, source, path in container, read-only
@@ -110,7 +120,7 @@ sync_mounts() { # container cwd; re-attaches folders if any moved, or was delete
   list+=$'\n'"env"$'\t'"$RUN/$n"$'\t'"/var/lib/cathouse"$'\t'"false"
   want=$(while IFS=$'\t' read -r dev src path ro; do echo "$dev $src $path $(stat -Lc %d:%i "$src")" || exit 1; done <<<"$list" | sha256sum | cut -c1-16) || return 1
   [ "$(incus config get "$n" user.cathouse.mounts </dev/null)" != "$want" ] || return 0
-  for dev in $(incus config device list "$n" </dev/null); do
+  for dev in $(devices_of "$n"); do
     case $dev in trees|work|git*|claude|attach|cli|codex*|pi*|opencode|opencodecli|opencodereal|env) q config device remove "$n" "$dev" || return 1 ;; esac
   done
   while IFS=$'\t' read -r dev src path ro; do
@@ -130,7 +140,7 @@ sync_gateways() { # container
     [[ " $want " == *" $port "* ]] || want+="${want:+ }$port"
   done
   [ "$(incus config get "$n" user.cathouse.gateways </dev/null)" != "$want" ] || return 0
-  for dev in $(incus config device list "$n" </dev/null); do case $dev in gateway*) q config device remove "$n" "$dev" || return 1 ;; esac; done
+  for dev in $(devices_of "$n"); do case $dev in gateway*) q config device remove "$n" "$dev" || return 1 ;; esac; done
   # Inside Docker on a Mac, the computer is host.docker.internal.
   [ ! -e /etc/cathouse-mac ] || host=$(getent ahostsv4 host.docker.internal | awk '{print $1; exit}') || return 1
   for port in $want; do
@@ -208,7 +218,7 @@ start() { # thread-id cwd
       fi
       sync_mounts "$n" "$cwd" && sync_gateways "$n" || exit 1
     fi
-    if [ -n "${OPENCODE_PASSWORD:-}" ] && [ "${profile:-}" = api ] && ! incus config device list "$n" </dev/null | grep -qx ocapi; then
+    if [ -n "${OPENCODE_PASSWORD:-}" ] && [ "${profile:-}" = api ] && ! devices_of "$n" | grep -x ocapi >/dev/null; then
       q config device add "$n" ocapi proxy listen="unix:$RUN/$n.sock" connect=tcp:127.0.0.1:49491 uid="$(id -u)" mode=0600 || exit 1
     fi
     if [ "$(status_of "$n")" != RUNNING ]; then
