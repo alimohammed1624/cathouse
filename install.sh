@@ -1,6 +1,7 @@
 #!/bin/bash
-# Sets up a second T3 Code server whose chats each run in their own Incus container.
-# Run as your normal user. Safe to run again. Needs incus (already initialised), t3, claude, git, jq and sqlite3.
+# Sets up cathouse: a disposable Incus container for each coding agent session.
+# With T3 Code installed, it also adds a T3 Code server whose chats each run in their own container.
+# Run as your normal user. Safe to run again. Needs incus (already initialised), git, jq, python3 and sqlite3, plus claude or codex.
 set -euo pipefail
 SRC=$(dirname "$(readlink -f "$0")")
 export PATH="$HOME/.local/bin:$PATH"
@@ -13,8 +14,9 @@ UNITS=$HOME/.config/systemd/user
 
 [ "$(id -u)" != 0 ] || { echo "Run this as your normal user, not root." >&2; exit 1; }
 T3=${CATHOUSE_T3:-$HOME/.local/bin/t3}   # set CATHOUSE_T3 to run a different version from your usual one
-[ -x "$T3" ] || { echo "Missing: $T3" >&2; exit 1; }
-for c in incus claude git jq sqlite3 python3; do command -v "$c" >/dev/null || { echo "Missing: $c" >&2; exit 1; }; done
+[ -x "$T3" ] || { T3=; echo "T3 Code not found, so only the cathouse command will be set up."; }
+command -v claude >/dev/null || command -v codex >/dev/null || { echo "Install Claude Code or Codex first." >&2; exit 1; }
+for c in incus git jq sqlite3 python3; do command -v "$c" >/dev/null || { echo "Missing: $c" >&2; exit 1; }; done
 incus list </dev/null >/dev/null 2>&1 || { echo "Can't talk to Incus. Is it initialised, and are you in the incus-admin group?" >&2; exit 1; }
 
 mkdir -p "$APP" "$UNITS" "$(dirname "$ENVFILE")" "$T3_HOME/userdata" "$T3_HOME/claude"
@@ -39,7 +41,7 @@ else
 fi
 if [ ! -f "$ENVFILE" ]; then
   (umask 077; cat >"$ENVFILE" <<E
-# How agents reach the model. Use a key you can revoke: every chat container can read it.
+# How agents reach the model. Use a key you can revoke: every container can read it.
 #ANTHROPIC_BASE_URL=http://10.0.0.1:8317
 #ANTHROPIC_AUTH_TOKEN=
 # Codex through CLIProxyAPI (use the address reachable from containers).
@@ -91,6 +93,7 @@ if [ -n "$CODEX" ]; then
   ln -sfn "$CODEX" "$APP/bin/codex-real"
 fi
 
+if [ -n "$T3" ]; then
 S=$T3_HOME/userdata/settings.json; [ -f "$S" ] || echo '{}' >"$S"
 jq --arg b "$APP/bin/claude" '.defaultThreadEnvMode //= "worktree" | .providerInstances.claudeAgent = ((.providerInstances.claudeAgent // {}) * {driver:"claudeAgent", enabled:true, config:{binaryPath:$b}})' "$S" >"$S.new" && mv "$S.new" "$S"
 
@@ -121,9 +124,10 @@ Restart=on-failure
 [Install]
 WantedBy=default.target
 E
+fi
 cat >"$UNITS/cathouse-clean.service" <<E
 [Unit]
-Description=Remove archived chats' containers and stop idle ones
+Description=Stop idle containers, and remove those of archived or deleted chats
 [Service]
 Type=oneshot
 Environment=CATHOUSE_T3_HOME=$T3_HOME CATHOUSE_T3_PORT=$PORT CLAUDE_CONFIG_DIR=$T3_HOME/claude
@@ -138,7 +142,11 @@ OnUnitActiveSec=1min
 WantedBy=timers.target
 E
 systemctl --user daemon-reload
-systemctl --user enable -q --now cathouse-clean.timer cathouse.service cathouse-ports.service
-echo "Done. Model settings: $ENVFILE (then: systemctl --user restart cathouse)"
+systemctl --user enable -q --now cathouse-clean.timer
+[ -z "$T3" ] || systemctl --user enable -q --now cathouse.service cathouse-ports.service
+echo "Done. Model settings: $ENVFILE"
+echo "Try it:         cathouse run <folder> claude"
+[ -n "$T3" ] || exit 0
+echo "After changing model settings: systemctl --user restart cathouse"
 echo "Add a project:  $T3 project add --base-dir $T3_HOME <path>"
 echo "Pair T3 Code:   $T3 pair --base-dir $T3_HOME"

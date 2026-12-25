@@ -1,16 +1,24 @@
 #!/bin/bash
-# cathouse: one Incus container per T3 Code chat. <chat> is a thread id or a container name from `cathouse ls`.
-#   ls,      lineup                    list the containers
-#   start,   turnon <chat> [folder]    create or start one; a new one needs its project folder
-#   shell,   slipinto <chat>           open a shell inside it
-#   keep,    allnighter <chat> [off]   keep it running even when idle
-#   stop,    pullout <chat>            stop it
-#   fresh,   roundtwo <chat>           same chat, fresh container
-#   rm,      kickout <chat>            remove it; the chat and its project files stay
-#   clean,   changethesheets           remove archived and deleted chats' containers, stop idle ones
-#   name <thread-id>                   print the container name
-#   exec <chat> <folder> <command...>  run a command inside it, with this environment's agent settings
+# cathouse: a disposable Incus container for each coding agent session.
+#   run,     hookup <folder> [command...]  run an agent or any command on a folder, in the folder's own container
+#   ls,      lineup                        list the containers
+#   start,   turnon <session> [folder]     create or start one; a new one needs its project folder
+#   shell,   slipinto <session>            open a shell inside it
+#   keep,    allnighter <session> [off]    keep it running even when idle
+#   stop,    pullout <session>             stop it
+#   fresh,   roundtwo <session>            same session, fresh container
+#   rm,      kickout <session>             remove it; its project files and agent history stay
+#   clean,   changethesheets               stop idle containers, and remove those of archived or deleted T3 Code chats
+#   name <session>                         print the container name
+#   exec <session> <folder> <command...>   run a command inside it, with this environment's agent settings
+# <session> is a container name from `cathouse ls`, a T3 Code thread ID, or any name you choose.
 set -euo pipefail
+# Settings from the env file. CATHOUSE_* can be overridden by the environment; model settings can't, as they must suit containers.
+if [ -r "$HOME/.config/cathouse/env" ]; then
+  while IFS= read -r kv; do
+    case $kv in \#*|"") ;; CATHOUSE_*=*) k=${kv%%=*}; [ -n "${!k:-}" ] || export "$kv" ;; *=*) export "$kv" ;; esac
+  done <"$HOME/.config/cathouse/env"
+fi
 T3_PORT=${CATHOUSE_T3_PORT:-3780}
 T3_HOME=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}
 DB=$T3_HOME/userdata/statev2.sqlite
@@ -35,7 +43,7 @@ mounts_for() { # cwd -> lines of: device, source, path in container, read-only
   local cwd=$1 root f g seen=() s i=0 cfg=${CLAUDE_CONFIG_DIR:-$T3_HOME/claude}
   root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || root=$cwd
   if [ -d "$root/.git" ] && [ "${CATHOUSE_ALLOW_SHARED:-0}" != 1 ]; then
-    die "this chat uses the project's own checkout, which other chats would share. Start it in a new worktree."; return 1
+    die "this session uses the project's own checkout, which others would share. Start it in a new worktree."; return 1
   fi
   # Other worktrees must stay visible, or `git worktree prune` in one chat unregisters all the others.
   case $root/ in "$T3_HOME"/worktrees/*) printf 'trees\t%s\t%s\ttrue\n' "$T3_HOME/worktrees" "$T3_HOME/worktrees" ;; esac
@@ -50,6 +58,7 @@ mounts_for() { # cwd -> lines of: device, source, path in container, read-only
   printf 'attach\t%s\t%s\tfalse\n' "$T3_HOME/userdata/attachments" "$T3_HOME/userdata/attachments"
   if [ -x "$CODEX" ]; then
     local real; real=$(readlink -f "$CODEX")
+    mkdir -p "$T3_HOME/codex" || return 1
     printf 'codex\t%s\t%s\tfalse\n' "$T3_HOME/codex" "$T3_HOME/codex"
     printf 'codexcli\t%s\t/usr/local/bin/codex\ttrue\n' "$real"
     local bundle=${real%/bin/codex}
@@ -60,7 +69,7 @@ mounts_for() { # cwd -> lines of: device, source, path in container, read-only
       printf 'codexmode\t%s\t/usr/local/bin/codex-code-mode-host\ttrue\n' "$bundle/bin/codex-code-mode-host"
     fi
   fi
-  printf 'cli\t%s\t/usr/local/bin/claude\ttrue\n' "$(readlink -f "$CLAUDE")"
+  [ ! -x "$CLAUDE" ] || printf 'cli\t%s\t/usr/local/bin/claude\ttrue\n' "$(readlink -f "$CLAUDE")"
 }
 
 sync_mounts() { # container cwd; re-attaches folders if any moved, or was deleted and recreated
@@ -82,19 +91,23 @@ create() { # container thread-id
   q copy "$BASE" "$1" -c user.cathouse.thread="$2" -c boot.autostart=false -c limits.cpu="${CATHOUSE_CPU:-2}" \
     -c limits.memory="${CATHOUSE_MEM:-2GiB}" || return 1
   q config device override "$1" root size="${CATHOUSE_DISK:-10GiB}" || return 1
-  q config device add "$1" t3 proxy bind=instance listen="tcp:127.0.0.1:$T3_PORT" connect="tcp:127.0.0.1:$T3_PORT"
+  [ ! -e "$DB" ] || q config device add "$1" t3 proxy bind=instance listen="tcp:127.0.0.1:$T3_PORT" connect="tcp:127.0.0.1:$T3_PORT"
 }
 
 chat_state() { # container thread-id -> archived-seconds deleted idle-seconds busy
   local row used=0
-  row=$(sqlite3 -readonly -cmd '.timeout 2000' -separator ' ' "$DB" "select
+  [ ! -e "$RUN/$1/used" ] || used=$(( $(date +%s) - $(stat -c %Y "$RUN/$1/used") ))
+  [ -e "$DB" ] && row=$(sqlite3 -readonly -cmd '.timeout 2000' -separator ' ' "$DB" "select
       coalesce(cast(strftime('%s','now')-strftime('%s',archived_at) as int),-1), deleted_at is not null,
       cast(strftime('%s','now')-strftime('%s',updated_at) as int),
       exists(select 1 from orchestration_v2_projection_runs r where r.thread_id=t.thread_id and r.completed_at is null)
-    from orchestration_v2_projection_threads t where thread_id='${2//\'/\'\'}'") || return 1
-  [ -n "$row" ] || return 0
+    from orchestration_v2_projection_threads t where thread_id='${2//\'/\'\'}'") || [ ! -e "$DB" ] || return 1
+  if [ -z "${row:-}" ]; then   # not a T3 Code chat: busy while anything started through cathouse is running in it
+    local busy=0
+    if pgrep -u "$(id -u)" -f "^incus exec $1 " >/dev/null; then busy=1; touch "$RUN/$1/used"; used=0; fi
+    row="-1 0 $used $busy"
+  fi
   set -- "$1" $row
-  [ ! -e "$RUN/$1/used" ] || used=$(( $(date +%s) - $(stat -c %Y "$RUN/$1/used") ))
   [ ! -e "$RUN/$1/used" ] || [ "$used" -ge "$4" ] || set -- "$1" "$2" "$3" "$used" "$5"
   ! pgrep -u "$(id -u)" -f "^incus exec $1 -t " >/dev/null || set -- "$1" "$2" "$3" "$4" 1   # open terminal
   [ "$(incus config get "$1" user.cathouse.keep </dev/null)" != true ] || set -- "$1" "$2" "$3" "$4" 1
@@ -110,7 +123,7 @@ make_room() { # stop the longest-idle container if the limit is reached
       read -r a d idle busy < <(chat_state "$n" "$tid") || continue
       if [ "$busy" = 0 ] && [ "$idle" -gt "$best" ]; then pick=$n best=$idle; fi
     done < <(incus list '^cathouse-' status=running -c n,user.cathouse.thread -f csv </dev/null)
-    [ -n "$pick" ] || { die "$MAX chats are already working. Wait for one to finish, or raise CATHOUSE_MAX_RUNNING."; return 1; }
+    [ -n "$pick" ] || { die "$MAX sessions are already working. Wait for one to finish, or raise CATHOUSE_MAX_RUNNING."; return 1; }
     q stop "$pick" || q stop -f "$pick" || return 1
   done
 }
@@ -151,13 +164,12 @@ run_in() { # thread-id cwd cmd...
 
 clean() {
   local n tid
-  sqlite3 -readonly -cmd '.timeout 2000' "$DB" 'select count(*) from orchestration_v2_projection_threads' >/dev/null || { die "cannot read T3 Code's database, nothing changed"; return 1; }
+  [ ! -e "$DB" ] || sqlite3 -readonly -cmd '.timeout 2000' "$DB" 'select count(*) from orchestration_v2_projection_threads' >/dev/null || { die "cannot read T3 Code's database, nothing changed"; return 1; }
   while IFS=, read -r n tid; do
     [ -n "$tid" ] || continue
     (
       exec 9>"$RUN/$n.lock"; flock -n 9 || exit 0   # in use right now
       state=$(chat_state "$n" "$tid") || exit 0
-      [ -n "$state" ] || { echo "$n: chat not found, left alone"; exit 0; }
       read -r archived deleted idle busy <<<"$state"
       if [ "$deleted" = 1 ] || [ "$archived" -ge "$GRACE" ]; then
         q delete -f "$n" && rm -rf "${RUN:?}/$n" && echo "$n: removed"
@@ -172,14 +184,25 @@ clean() {
   done < <(incus list '^cathouse-' -c n,user.cathouse.thread -f csv </dev/null)
 }
 
-folder_of() { # chat -> the project folder it was started with
+folder_of() { # session -> the project folder it was started with
   local cwd; cwd=$(incus config get "$(name_of "$1")" user.cathouse.cwd </dev/null) || return 1
-  [ -d "$cwd" ] || { die "can't find this chat's project folder"; return 1; }
+  [ -d "$cwd" ] || { die "can't find this session's project folder"; return 1; }
   echo "$cwd"
+}
+run_on() { # folder [cmd...]; a folder always gets the same container, so its own checkout is safe to use
+  local cwd; cwd=$(realpath -e "$1") || return 1; shift
+  case $cwd/ in /tmp/*|/run/*|/dev/*) die "folders in ${cwd%"${cwd#/*/}"} can't be shared, because each container has its own. Use one elsewhere."; return 1 ;; esac
+  export CATHOUSE_ALLOW_SHARED=1 CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$T3_HOME/claude}" CODEX_HOME="$T3_HOME/codex"
+  [ $# -gt 0 ] || set -- /bin/bash
+  if [ "$1" = codex ] && [ -n "${CATHOUSE_CODEX_URL:-}" ]; then
+    shift; set -- codex -c 'model_provider="cathouse"' -c "model_providers.cathouse={name=\"cathouse\",env_key=\"CATHOUSE_CODEX_KEY\",wire_api=\"responses\",base_url=\"$CATHOUSE_CODEX_URL\"}" "$@"
+  fi
+  run_in "folder:$cwd" "$cwd" "$@"
 }
 thread_of() { incus config get "$(name_of "$1")" user.cathouse.thread </dev/null; }
 
 case ${1:-} in
+  run|hookup) shift; [ $# -gt 0 ] || { die "which folder?"; exit 2; }; run_on "$@" ;;
   ls|lineup) incus list '^cathouse-[0-9a-f]{12}$' -c n,s,m,user.cathouse.cwd:PROJECT </dev/null ;;
   start|turnon) cwd=${3:-$(folder_of "$2")}; start "$2" "$cwd" ;;
   shell|slipinto) cwd=$(folder_of "$2"); tid=$(thread_of "$2"); run_in "$tid" "$cwd" /bin/bash ;;

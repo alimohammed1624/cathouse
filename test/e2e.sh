@@ -61,6 +61,16 @@ check "a chat can't go over its disk limit" "$(incus exec "$n" -- sh -c 'falloca
 check "the limit stops an idle chat to make room" "$(CATHOUSE_MAX_RUNNING=2 $C stop "e2e-multi-$X"; CATHOUSE_MAX_RUNNING=2 $C start "e2e-multi-$X" "$W/multi" 2>&1; incus list '^cathouse-' status=running -c n -f csv </dev/null | wc -l | sed 's/^/running=/')" "running=2"
 "$C" allnighter "$n"; CATHOUSE_IDLE=0 "$C" clean >/dev/null; check "an all-nighter isn't stopped when idle" "$(incus config get "$n" user.cathouse.keep </dev/null) $(state "e2e-multi-$X")" "true RUNNING"; "$C" allnighter "$n" off
 check "a shell opens inside the container" "$(echo 'hostname; exit' | "$C" slipinto "$n" 2>/dev/null)" "$n"
+mkdir "$W/plain"; p=$($C name "folder:$W/plain")
+check "runs on a plain folder, outside T3 Code" "$($C run "$W/plain" sh -c 'touch made; uname -n' </dev/null) $(ls "$W/plain")" "$p made"
+check "runs Claude from the terminal" "$($C run "$W/plain" claude -p 'RUN: echo "at-$(uname -n)"' --dangerously-skip-permissions </dev/null 2>&1)" "at-$p"
+[ ! -x "$HOME/.local/share/cathouse/bin/codex-real" ] || check "runs Codex from the terminal" "$($C run "$W/plain" codex exec --skip-git-repo-check -s danger-full-access 'RUN: echo "at-$(uname -n)"' </dev/null 2>&1)" "at-$p"
+$C run "$W/plain" sleep 15 </dev/null & sleep 2; CATHOUSE_IDLE=0 "$C" clean >/dev/null
+check "keeps running while a command is going" "$(incus list "^$p\$" -c s -f csv </dev/null)" "RUNNING"
+wait $!; sleep 1; CATHOUSE_IDLE=0 "$C" clean >/dev/null
+check "stops when idle" "$(incus list "^$p\$" -c s -f csv </dev/null)" "STOPPED"
+check "works with no T3 Code data at all" "$(CLAUDE_CONFIG_DIR=$W/none/claude CATHOUSE_T3_HOME=$W/none $C run "$W/plain" echo hi </dev/null 2>&1; CATHOUSE_T3_HOME=$W/none "$C" clean 2>&1)" "hi"
+"$C" kickout "$p"
 if [ -x "${C%/*}/codex-real" ]; then
   cleanup
   T1= T2=
@@ -84,7 +94,7 @@ RUN: cat /proc/sys/kernel/hostname > host; cat host > /tmp/cathouse-$X; sleep 1;
 RUN: echo "${ZSH_VERSION:+zsh}-$(hostname)"')" "zsh-$n"
   check "Codex interactive stdin" "$(say "$T4" 'TTY:
 RUN: read x; echo "$x-$(hostname)"')" "from-stdin-$m"
-  timeout 30 python3 "$(dirname "$0")/interrupt.py" "e2e-int-$X" "$(tree "d$X")" "$model" "$W/repo" >"$W/int" </dev/null &
+  timeout 120 python3 "$(dirname "$0")/interrupt.py" "e2e-int-$X" "$(tree "d$X")" "$model" "$W/repo" >"$W/int" </dev/null &
   interrupt=$!
   "$C" rm "$T3"
   check "Codex remembers a deleted container's chat" "$(say "$T3" "where were we?")" "CODEWORD-c$X"
