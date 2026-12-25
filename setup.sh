@@ -21,7 +21,7 @@ for c in incus git jq sqlite3 python3; do command -v "$c" >/dev/null || { echo "
 incus list </dev/null >/dev/null 2>&1 || { echo "Can't talk to Incus. Is it initialised, and are you in the incus-admin group?" >&2; exit 1; }
 
 mkdir -p "$APP" "$UNITS" "$(dirname "$ENVFILE")" "$T3_HOME/userdata" "$T3_HOME/claude"
-cp -r "$SRC/bin" "$SRC/shell" "$APP/"
+cp -r "$SRC/bin" "$SRC/shell" "$SRC/ui" "$APP/"
 mkdir -p "$HOME/.local/bin"; ln -sf "$APP/bin/cathouse" "$HOME/.local/bin/cathouse"
 CODEX=$(command -v codex || true)
 if [ -n "$CODEX" ]; then
@@ -142,6 +142,21 @@ OnUnitActiveSec=1min
 [Install]
 WantedBy=timers.target
 E
+cat >"$UNITS/cathouse-ui.service" <<E
+[Unit]
+Description=cathouse front desk
+[Service]
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=CATHOUSE_T3_HOME=$T3_HOME CATHOUSE_T3_PORT=$PORT CATHOUSE_T3=$T3
+Environment=CATHOUSE_UI_PORT=${CATHOUSE_UI_PORT:-3781} CATHOUSE_BIND=${CATHOUSE_BIND:-127.0.0.1}
+ExecStart=$APP/bin/cathouse-ui
+Restart=on-failure
+UMask=0077
+[Install]
+WantedBy=default.target
+E
 systemctl --user daemon-reload
+systemctl --user enable -q cathouse-ui.service
+systemctl --user restart cathouse-ui.service
 systemctl --user enable -q --now cathouse-clean.timer
 [ -z "$T3" ] || systemctl --user enable -q --now cathouse.service cathouse-ports.service

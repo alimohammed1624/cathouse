@@ -11,5 +11,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && printf 'root:%s:1\n' "$USER_ID" | tee -a /etc/subuid >>/etc/subgid \
     && systemctl mask systemd-udevd.service systemd-udevd-kernel.socket systemd-udevd-control.socket getty.target console-getty.service \
     && mkdir -p /var/lib/systemd/linger && touch "/var/lib/systemd/linger/$USER_NAME"
+# Publish only on Mac loopback with -p 127.0.0.1:3781:3781.
+EXPOSE 3781
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

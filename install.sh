@@ -146,6 +146,7 @@ main() {
       esac
     fi
   fi
+  say "Open the web controls with:  cathouse ui"
   if [ ! -x "$t3" ]; then
     echo; say "Open for business. Try:  cathouse hookup ~/some/project claude"; return
   fi

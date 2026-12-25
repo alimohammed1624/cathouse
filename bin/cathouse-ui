@@ -1,0 +1,433 @@
+#!/usr/bin/python3 -I
+"""Local, authenticated web controls for cathouse. No command output goes to the page."""
+import csv
+import fcntl
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import webbrowser
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+HOME = Path.home()
+ENV = Path(os.getenv("CATHOUSE_ENV", HOME / ".config/cathouse/env"))
+LOGIN = ENV.with_name(ENV.name + ".ui-login")
+T3_HOME = Path(os.getenv("CATHOUSE_T3_HOME", HOME / ".t3-cathouse"))
+T3 = os.getenv("CATHOUSE_T3", str(HOME / ".local/bin/t3"))
+CLI = Path(__file__).resolve().with_name("cathouse")
+PAGE = CLI.parent.parent / "ui/index.html"
+SESSION = r"cathouse-[0-9a-f]{12}"
+OPENAI = "https://api.openai.com/v1"
+CLAUDE = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")
+CODEX = ("CATHOUSE_CODEX_URL", "CATHOUSE_CODEX_KEY", "OPENAI_API_KEY")
+# field, environment variable, default, maximum, unit
+LIMITS = [
+    ("cpu", "CATHOUSE_CPU", 2, 1024, ""),
+    ("memory", "CATHOUSE_MEM", 2, 65536, "GiB"),
+    ("disk", "CATHOUSE_DISK", 10, 1048576, "GiB"),
+    ("running", "CATHOUSE_MAX_RUNNING", 3, 1024, ""),
+    ("idle", "CATHOUSE_IDLE", 30, 525600, ""),
+]
+changes = threading.Lock()
+
+
+class Problem(Exception):
+    """Only fixed, public messages may be returned to the client."""
+
+
+def atomic(path, content):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        try:
+            f.write(content.encode("utf-8", "surrogateescape"))
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+def lines():
+    try:
+        return ENV.read_bytes().decode("utf-8", "surrogateescape").split("\n")
+    except FileNotFoundError:
+        return []
+
+
+def settings():
+    return dict(line.split("=", 1) for line in lines() if "=" in line and not line.startswith("#"))
+
+
+def update(keys, values):
+    # Remove *every* previous assignment, including duplicates. Never source this file.
+    old = lines()
+    if old and not old[-1]:
+        old.pop()
+    kept = [s for s in old if "=" not in s or s.partition("=")[0].strip() not in keys]
+    for key, value in values.items():
+        if key not in keys or not re.fullmatch(r"[!-~]+", value) or value.endswith("\\"):
+            raise Problem("Use a single line without spaces or control characters.")
+        kept.append(f"{key}={value}")
+    atomic(ENV, "".join(s + "\n" for s in kept))
+
+
+def model_status(env):
+    token, api, address, auth = [env.get(k) for k in CLAUDE]
+    url, key, _ = [env.get(k) for k in CODEX]
+    claude = "gateway" if address or auth else "api" if api else "plan"
+    codex = "api" if url and url.rstrip("/") == OPENAI else "gateway" if url or key else "plan"
+    return {
+        "claude": {"method": claude, "set": bool(address and auth if claude == "gateway" else api or token)},
+        "codex": {"method": codex, "set": (T3_HOME / "codex/auth.json").is_file()
+                  if codex == "plan" else bool(url and key)},
+    }
+
+
+def save_model(data):
+    provider, method = data.get("provider"), data.get("method")
+    if provider not in ("claude", "codex") or method not in ("plan", "api", "gateway"):
+        raise Problem("Choose a provider and an access method.")
+    claude = provider == "claude"
+    key = data.get("key", "")
+    if not claude and method == "plan":
+        update(CODEX, {})
+        return
+    if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,4096}", key) or any(c in key for c in "'\"\\"):
+        raise Problem("Enter a key or token on one line, without spaces, quotes or backslashes.")
+    url = OPENAI
+    if method == "gateway":
+        url = data.get("url")
+        try:
+            if not isinstance(url, str) or not re.fullmatch(r"https?://[A-Za-z0-9._:/\[\]~-]{1,1024}", url):
+                raise ValueError
+            parsed = urlsplit(url)
+            if not parsed.hostname or parsed.port == 0:
+                raise ValueError
+        except ValueError:
+            raise Problem("Enter an HTTP or HTTPS gateway address without credentials, query or fragment.")
+    if claude:
+        values = {"api": {CLAUDE[1]: key}, "plan": {CLAUDE[0]: key},
+                  "gateway": {CLAUDE[2]: url, CLAUDE[3]: key}}[method]
+        update(CLAUDE, values)
+    else:
+        update(CODEX, {CODEX[0]: url, CODEX[1]: key})
+
+
+def limit_status(env):
+    result = {}
+    for field, var, default, maximum, unit in LIMITS:
+        raw = env.get(var, str(default * 60 if field == "idle" else default) + unit)
+        value = None
+        if re.fullmatch(r"[0-9]{1,9}" + unit, raw):
+            value = int(raw.removesuffix(unit))
+            if field == "idle":
+                value = value // 60 if value % 60 == 0 else None
+        result[field] = value
+    return result
+
+
+def save_limits(data):
+    values = {}
+    for field, var, default, maximum, unit in LIMITS:
+        n = data.get(field)
+        if type(n) is not int or not 1 <= n <= maximum:
+            raise Problem(f"Enter a whole number from 1 to {maximum} for {field}.")
+        values[var] = str(n * 60 if field == "idle" else n) + unit
+    update(values, values)
+
+
+def run(*args, timeout=15):
+    try:
+        r = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+        if not r.returncode:
+            return r.stdout.decode(errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def active(unit):
+    return run("systemctl", "--user", "is-active", unit, timeout=4) == "active\n"
+
+
+def sessions():
+    rows = run("incus", "list", "^" + SESSION + "$", "-c", "n,s,m,user.cathouse.cwd,user.cathouse.keep", "-f", "csv")
+    if rows is None:
+        return None
+    return [dict(name=n, state=state.lower(), memory=mem, project=Path(cwd).name or "Unknown project",
+                 keep=keep == "true")
+            for n, state, mem, cwd, keep in csv.reader(rows.splitlines()) if re.fullmatch(SESSION, n)]
+
+
+def storage():
+    try:
+        base = json.loads(run("incus", "query", "/1.0/instances/cathouse-base") or "{}")
+        pool = base["expanded_devices"]["root"]["pool"]
+        info = json.loads(run("incus", "query", f"/1.0/storage-pools/{pool}/resources") or "{}")
+        space = info["space"]
+        return dict(used=int(space["used"]), total=int(space["total"]))
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def has_t3():
+    return bool(T3 and os.access(T3, os.X_OK))
+
+
+def status():
+    env = settings()
+    rooms = sessions()
+    return dict(sessions=rooms, storage=storage() if rooms is not None else None,
+                cleanup=active("cathouse-clean.timer"), models=model_status(env), limits=limit_status(env),
+                t3=dict(server=active("cathouse.service"), ports=active("cathouse-ports.service"))
+                if has_t3() else None)
+
+
+# The provider CLI owns device authorization. Extract only the public challenge,
+# never forward terminal output, accept credentials, or handle the OAuth exchange.
+device = {"state": "idle"}
+
+
+def login_worker():
+    global device
+    folder = CLI.parent.parent / "login"
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)
+        with subprocess.Popen([CLI, "hookup", folder, "codex", "login", "--device-auth"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              start_new_session=True) as proc:
+            timer = threading.Timer(960, lambda: os.killpg(proc.pid, signal.SIGTERM))
+            timer.start()
+            try:
+                found = False
+                for line in proc.stdout:
+                    line = re.sub(rb"\x1b\[[0-9;]*m", b"", line).strip()
+                    if b"https://auth.openai.com/codex/device" in line:
+                        found = True
+                    if found and re.fullmatch(rb"[A-Z0-9]{4}-[A-Z0-9]{4}", line):
+                        device = {"state": "ready", "code": line.decode()}
+                if proc.wait() == 0:
+                    device = {"state": "done"}
+                    return
+            finally:
+                timer.cancel()
+    except OSError:
+        pass
+    device = {"state": "failed"}
+
+
+def action(data):
+    global device
+    cmd = data.get("action")
+    if cmd == "model":
+        if data.get("provider") == "codex" and device["state"] in ("waiting", "ready"):
+            raise Problem("Finish the device sign-in or wait for the code to expire first.")
+        save_model(data)
+    elif cmd == "limits":
+        save_limits(data)
+    elif cmd == "login":
+        if model_status(settings())["codex"]["method"] != "plan":
+            raise Problem("Save the ChatGPT plan method before signing in.")
+        if device["state"] not in ("waiting", "ready"):
+            device = {"state": "waiting"}
+            threading.Thread(target=login_worker, daemon=True).start()
+        return device
+    elif cmd == "pair" and has_t3():
+        output = run(T3, "pair", "--base-dir", T3_HOME, "--ttl", "1h")
+        match = re.search(r"https?://[^\s#]+/pair#[^\s]+", output or "")
+        if not match:
+            raise Problem("Could not create a link. Check that the T3 Code server is running.")
+        return {"link": match.group()}
+    elif cmd == "restart" and has_t3():
+        if run("systemctl", "--user", "restart", "cathouse.service", timeout=90) is None:
+            raise Problem("T3 Code did not restart. Check the cathouse user service.")
+    elif cmd == "changethesheets":
+        output = run(CLI, cmd, timeout=180)
+        if output is None:
+            raise Problem("Cleanup failed. Check Incus and access to the T3 Code database.")
+        return {"count": len(output.splitlines())}
+    elif cmd in ("turnon", "pullout", "roundtwo", "kickout", "allnighter"):
+        name = data.get("name")
+        if not isinstance(name, str) or not re.fullmatch(SESSION, name):
+            raise Problem("Invalid session name.")
+        extra = []
+        if cmd == "allnighter":
+            if type(data.get("keep")) is not bool:
+                raise Problem("Choose whether to keep this session running.")
+            extra = ["on" if data["keep"] else "off"]
+        if run(CLI, cmd, name, *extra, timeout=120) is None:
+            raise Problem("Session action failed. Check the project folder, running limit and Incus status.")
+    else:
+        raise Problem("Unknown action.")
+    return {}
+
+
+EXCHANGE = """<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · cathouse</title><p role="status">Opening the front desk…</p>
+<script nonce="NONCE">
+const token = location.hash.slice(1)
+history.replaceState(null, '', '/login')
+fetch('/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token})})
+  .then(r => r.json()).then(data => {
+    if (!data.path) throw Error()
+    location.replace(data.path)
+  }).catch(() => document.querySelector('p').textContent =
+    'This link is invalid or expired. Run cathouse ui to get a new one.')
+</script></html>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 12
+
+    def log_message(self, *args):
+        pass  # Never log URLs, request data, tokens or subprocess output.
+
+    def send_error(self, code, *args):
+        self.reply(code, {"error": "Request rejected."})
+
+    def reply(self, code, data, cookie=None):
+        nonce = secrets.token_urlsafe()
+        html = isinstance(data, str)
+        body = (data.replace("NONCE", nonce) if html else json.dumps(data)).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ("text/html" if html else "application/json") + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'nonce-{nonce}'; "
+                         f"style-src 'nonce-{nonce}'; connect-src 'self'; img-src data:; "
+                         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body(self):
+        if (self.headers.get_content_type() != "application/json"
+                or self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1):
+            raise Problem("Expected a JSON request.")
+        length = int(self.headers["Content-Length"])
+        if not 0 < length <= 16384:
+            raise Problem("Invalid request size.")
+        data = json.loads(self.rfile.read(length))
+        if not isinstance(data, dict):
+            raise Problem("Invalid request.")
+        return data
+
+    def handle_request(self):
+        s = self.server
+        post = self.command == "POST"
+        origins = self.headers.get_all("Origin", [])
+        if (self.headers.get_all("Host") != [s.host] or
+                ((post or origins) and origins != ["http://" + s.host])):
+            return self.send_error(403)
+        if self.path == "/login":
+            if not post:
+                return self.reply(200, EXCHANGE)
+            token = self.body().get("token")
+            if isinstance(token, str) and hmac.compare_digest(token.encode(), s.secret):
+                return self.reply(200, {"path": s.route},
+                                  f"desk={s.cookie}; HttpOnly; SameSite=Strict; Path={s.route}")
+            return self.send_error(403)
+
+        cookies = SimpleCookie(self.headers.get("Cookie", ""))
+        if "desk" not in cookies or not hmac.compare_digest(cookies["desk"].value.encode(), s.cookie.encode()):
+            return self.reply(401, {"error": "Sign in again with cathouse ui."})
+        if not post:
+            if self.path == s.route:
+                return self.reply(200, PAGE.read_text())
+            if self.path == s.route + "status":
+                return self.reply(200, status())
+            if self.path == s.route + "device":
+                return self.reply(200, device)
+        elif self.path == s.route + "action":
+            data = self.body()
+            with changes:
+                result = action(data)
+            return self.reply(200, result)
+        self.send_error(404)
+
+    def do_GET(self):
+        try:
+            self.handle_request()
+        except Problem as error:
+            self.reply(400, {"error": str(error)})
+        except (ValueError, RecursionError):
+            self.send_error(400)
+        except (ConnectionError, TimeoutError):
+            pass
+        except Exception:
+            self.reply(500, {"error": "Unable to complete the request. Check the settings file and user services."})
+
+    do_POST = do_GET
+
+
+def serve():
+    config = settings()
+    bind = str(ipaddress.IPv4Address(config.get("CATHOUSE_BIND") or os.getenv("CATHOUSE_BIND", "127.0.0.1")))
+    port = int(config.get("CATHOUSE_UI_PORT") or os.getenv("CATHOUSE_UI_PORT", "3781"))
+    with ThreadingHTTPServer((bind, port), Handler) as server:
+        # Docker publishes the wildcard listener to loopback on the Mac.
+        host = "127.0.0.1" if bind == "0.0.0.0" else bind
+        server.host = f"{host}:{server.server_port}"
+        token = secrets.token_urlsafe(32)
+        server.secret = token.encode()
+        server.cookie = hmac.new(server.secret, b"cookie", hashlib.sha256).hexdigest()
+        # Cookies ignore ports. Scope this one to an unpredictable path so a
+        # local project on another port doesn't receive it on ordinary requests.
+        server.route = "/" + secrets.token_urlsafe(18) + "/"
+        atomic(LOGIN, f"http://{server.host}/login#{token}\n")
+        # A previous login file may survive a reboot, especially in Docker.
+        # Only print the link while this server holds its file open and locked.
+        with LOGIN.open() as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            server.serve_forever()
+
+
+def live_link():
+    try:
+        with LOGIN.open() as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return f.read().strip()
+    except FileNotFoundError:
+        pass
+
+
+def open_ui():
+    for _ in range(30):
+        if link := live_link():
+            print("Private link (grants full control of cathouse):", link, flush=True)
+            if os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"):
+                # Do not put the secret in the browser's process arguments.
+                with tempfile.NamedTemporaryFile(dir=LOGIN.parent, suffix=".html") as f:
+                    f.write(f'<meta http-equiv="refresh" content="0;url={link}">'.encode())
+                    f.flush()
+                    webbrowser.open(f"file://{f.name}")
+                    time.sleep(3)
+            return
+        time.sleep(.1)
+    sys.exit("The web controls are unavailable. Check the cathouse-ui user service.")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["open"]:
+        open_ui()
+    else:
+        serve()
