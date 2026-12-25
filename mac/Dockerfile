@@ -6,7 +6,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
       incus-base incus-client btrfs-progs dnsmasq-base uidmap iptables procps iproute2 xz-utils \
     && rm -rf /var/lib/apt/lists/* \
     && (userdel -r ubuntu 2>/dev/null || true) \
-    && useradd -m -u "$USER_ID" -K UID_MIN=500 -G systemd-journal -s /bin/bash "$USER_NAME" \
+    && useradd -m -u "$USER_ID" -K UID_MIN=500 -G systemd-journal,incus-admin -s /bin/bash "$USER_NAME" \
     && echo "$USER_NAME ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/cathouse \
     && printf 'root:%s:1\n' "$USER_ID" | tee -a /etc/subuid >>/etc/subgid \
     && systemctl mask systemd-udevd.service systemd-udevd-kernel.socket systemd-udevd-control.socket getty.target console-getty.service \

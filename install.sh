@@ -92,6 +92,7 @@ get_source() {
 # On a Mac, everything runs in one Docker container called cathouse, and this script runs again inside it.
 mac() {
   PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"; export PATH
+  export DOCKER_CLI_HINTS=false
   user=$(id -un)
   have docker || die "Docker isn't installed. Get Docker Desktop from https://docs.docker.com/desktop/setup/install/mac-install/"
   docker info >/dev/null 2>&1 || die "Docker isn't running. Start it, then run this again."
@@ -189,7 +190,8 @@ main() {
 
   env=$HOME/.config/cathouse/env
   if ! grep -qE '^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN|CATHOUSE_CODEX_)' "$env" && has_tty && [ "${CATHOUSE_YES:-0}" != 1 ]; then
-    say "How should agents reach their models? You can change this later in $env."
+    say "How should agents reach their models?"
+    [ -n "${CATHOUSE_ON_MAC:-}" ] || echo "  You can change this later in $env."
     echo "  Containers can read what you enter here, so use keys you can revoke."
     if have claude; then
       echo; echo "Claude:  1) Claude plan   2) Anthropic API key   3) your own gateway, such as CLIProxyAPI   Enter) skip"
@@ -225,7 +227,7 @@ main() {
   say "Open for business. In T3 Code, go to Settings > Environments > Add environment and paste:"
   echo "  $link"
   say "The link works for an hour. From the terminal, try:  cathouse hookup ~/some/project claude"
-  say "T3 Code on another device? Run:  $t3 pair --base-dir $home --tailscale --tailscale-serve-port 8443"
+  [ -n "${CATHOUSE_ON_MAC:-}" ] || say "T3 Code on another device? Run:  $t3 pair --base-dir $home --tailscale --tailscale-serve-port 8443"
 }
 
 main "$@"
