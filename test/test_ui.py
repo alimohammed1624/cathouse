@@ -1,6 +1,7 @@
 """Run with python3 -I test/test_ui.py. No live services, credentials or browser needed."""
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -22,6 +23,9 @@ class FrontDesk(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
+        self.app = self.folder / "app"   # a clean copy, without folders that a used one may have
+        for part in ("bin", "ui"):
+            shutil.copytree(ROOT / part, self.app / part, symlinks=True)
         self.env = self.folder / "settings"
         self.env.write_text(PRESERVE + f"ANTHROPIC_API_KEY={OLD}\nANTHROPIC_API_KEY={OTHER}\n"
                             f"CATHOUSE_CODEX_KEY={OLD}\nCATHOUSE_CODEX_URL=https://example.test/v1")
@@ -43,7 +47,7 @@ case "$1" in
 esac
 """)
             script.chmod(0o700)
-        self.proc = subprocess.Popen([ROOT / "bin/cathouse-ui"], env=self.vars,
+        self.proc = subprocess.Popen([self.app / "bin/cathouse-ui"], env=self.vars,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.addCleanup(self.stop)
         for _ in range(150):
@@ -103,7 +107,7 @@ esac
         self.assertEqual(stat.S_IMODE(self.login.stat().st_mode), 0o600)
         self.assertGreaterEqual(len(self.token), 40)
         for alias in ("ui", "frontdesk"):
-            output = subprocess.check_output([ROOT / "bin/cathouse", alias], env=self.vars, text=True)
+            output = subprocess.check_output([self.app / "bin/cathouse", alias], env=self.vars, text=True)
             self.assertIn(self.login.read_text().strip(), output)
             self.no_keys(output)
         _, h = self.request("/login", {"token": self.token})
