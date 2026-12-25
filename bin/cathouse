@@ -21,6 +21,10 @@ case ${1:-} in
 esac
 # Settings from the env file. CATHOUSE_* can be overridden by the environment; model settings can't, as they must suit containers.
 ENVFILE=${CATHOUSE_ENV:-$HOME/.config/cathouse/env}
+# With access to Claude saved, nothing of the caller's is mixed in, or one's key could reach the other's address.
+if grep -qsE '^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN=)' "$ENVFILE" || [ -e "${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}/claude/.credentials.json" ]; then
+  for k in $(compgen -e); do case $k in *_MODEL) ;; ANTHROPIC_*|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_*) unset "$k" ;; esac; done
+fi
 if [ -r "$ENVFILE" ]; then
   while IFS= read -r kv; do
     case $kv in \#*|"") ;; CATHOUSE_*=*) k=${kv%%=*}; [ -n "${!k:-}" ] || export "$kv" ;; *=*) export "$kv" ;; esac
@@ -200,10 +204,11 @@ chat_state() { # container thread-id -> archived-seconds deleted idle-seconds bu
   echo "$2 $3 $4 $5"
 }
 
-alone() { # container; two sessions never have the same files open, such as a project and a worktree inside it
+# Two folders' sessions never have the same files open, such as a project and a worktree inside it. T3 Code's chats may share one on purpose.
+alone() { # container thread-id
   local mine n path thread; mine=$(incus config device get "$1" work path </dev/null) || return 1
   while IFS=$'\t' read -r n path thread; do
-    [ "$n" != "$1" ] || continue
+    [ "$n" != "$1" ] && [[ $2 == folder:* || $thread == folder:* ]] || continue
     case $path/ in "$mine"/*) ;; *) case $mine/ in "$path"/*) ;; *) continue ;; esac ;; esac
     die "another session is already open on these files, in ${path/#"$HOME"/\~}. Stop it with  cathouse lightsout $n  or use a Git worktree beside the project, not inside it."; return 1
   done < <(incus list '^cathouse-[0-9a-f]{12}$' status=running -f json </dev/null | jq -r '.[] | [.name, .devices.work.path // "-", .config["user.cathouse.thread"]] | @tsv')
@@ -263,7 +268,7 @@ start() { # thread-id cwd
     fi
     if [ -z "$exists" ]; then
       copy_base "$n" "$1" "$cwd" || { failed "couldn't make a container for this session."; exit 1; }
-      equip "$n" && sync_mounts "$n" "$cwd" && sync_gateways "$n" || { q delete -f "$n" 2>/dev/null; exit 1; }
+      equip "$n" && sync_mounts "$n" "$cwd" && sync_gateways "$n" || { ! storage_full || die "$FULL"; q delete -f "$n" 2>/dev/null; exit 1; }
     else
       # Claude and Codex get different folders from Pi and OpenCode, so they can't use one container at the same time.
       was=$(incus config get "$n" user.cathouse.profile </dev/null)
@@ -277,7 +282,7 @@ start() { # thread-id cwd
     fi
     if [ "$(status_of "$n")" != RUNNING ]; then
       exec 8>"$RUN/start.lock"; flock 8
-      alone "$n" || exit 1
+      alone "$n" "$1" || exit 1
       make_room || exit 1
       q start "$n" 2>/dev/null || { sleep 3; q start "$n"; } || {
         q stop -f "$n" 2>/dev/null
@@ -383,6 +388,10 @@ folder() { # path -> its full path, if it can be shared
   local path
   [ -d "$1" ] && path=$(realpath -e "$1") || { die "there's no folder at $1"; return 1; }
   ! holds_home "$path" || { die "that would share your whole home folder, with everything in it. Choose a project folder inside it."; return 1; }
+  local own; case $path/ in "$T3_HOME"/worktrees/?*) ;; *)
+    for own in "$T3_HOME" "$HOME/.config/cathouse"; do
+      [[ $path/ != "$own"/* && $own/ != "$path"/* ]] || { die "that folder holds cathouse's saved keys and every session's history. Choose a project folder."; return 1; }
+    done ;; esac
   case $path/ in /tmp/*|/run/*|/dev/*) path=${path#/}; die "folders in /${path%%/*} can't be shared, because each container has its own. Use one elsewhere."; return 1 ;; esac
   echo "$path"
 }
@@ -409,7 +418,7 @@ case ${1:-} in
     n=$(session "${2:-}"); q config set "$n" user.cathouse.keep="$on" ;;
   stop|lightsout) n=$(session "${2:-}"); halt "$n" ;;
   fresh|freshenup) n=$(session "${2:-}"); refresh "$n" ;;
-  rm|checkout) n=$(session "${2:-}"); q delete -f "$n"; rm -rf "${RUN:?}/$n" ;;
+  rm|checkout) n=$(session "${2:-}"); exec 9>"$RUN/$n.lock"; flock 9; q delete -f "$n"; rm -rf "${RUN:?}/$n" ;;
   clean|housekeeping) clean ;;
   name) [ -n "${2:-}" ] || bad "which session?"; name_of "$2"; echo ;;
   exec) shift; [ $# -gt 2 ] || bad "exec needs a session, a folder and a command."; run_in "$@" ;;

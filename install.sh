@@ -20,6 +20,7 @@ MIN_T3=0.1.17   # older versions don't tell terminals which chat they belong to
 say() { printf '%s\n' "cathouse: $*"; }
 die() { printf '%s\n' "cathouse: error: $*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+has_pool() { incus query /1.0/storage-pools </dev/null 2>/dev/null | grep -q /storage-pools/; }   # some versions print help, and succeed, when Incus is stopped
 has_tty() { (: </dev/tty) 2>/dev/null; }
 ask() { printf '%s' "$1" >/dev/tty; IFS= read -r REPLY </dev/tty || REPLY=; }
 secret() { stty -echo </dev/tty; ask "$1"; stty echo </dev/tty; echo >/dev/tty; }
@@ -62,7 +63,7 @@ for f in /etc/subuid /etc/subgid; do
 done
 systemctl enable -q --now incus.socket   # Arch leaves it off, so nothing would work after a restart
 systemctl start incus.service
-if [ -z "$(incus storage list -f csv </dev/null 2>/dev/null)" ]; then
+if ! incus query /1.0/storage-pools </dev/null 2>/dev/null | grep -q /storage-pools/; then
   incus admin init --preseed <<P
 storage_pools:
 - name: cathouse
@@ -260,8 +261,8 @@ main() {
     have "${pair%%:*}" || packages="$packages ${pair#*:}"
   done
   if [ -n "${CATHOUSE_ON_MAC:-}" ]; then
-    incus storage list -f csv </dev/null 2>/dev/null | grep -q . || sudo sh -c "$prepare_system" cathouse "$(id -un)" "$CATHOUSE_POOL" ""
-  elif [ -n "$packages" ] || ! incus storage list -f csv </dev/null 2>/dev/null | grep -q . || needs_repair; then
+    has_pool || sudo sh -c "$prepare_system" cathouse "$(id -un)" "$CATHOUSE_POOL" ""
+  elif [ -n "$packages" ] || ! has_pool || needs_repair; then
     [ -d "/lib/modules/$(uname -r)" ] || die "this computer's kernel was updated since it started. Restart it, then run this again."
     say "cathouse needs to change a few things on this computer, using sudo:"
     [ -z "$packages" ] || echo "  - install packages: $packages"

@@ -106,6 +106,10 @@ check "and so is another folder of it" "$($C run "$W/side-c/part" true </dev/nul
 "$C" lightsout "$W/side-c"
 check "until that one is stopped" "$($C run "$W/side-c/.trees/in" echo opened </dev/null 2>&1; $C run "$W/side-c" true </dev/null 2>&1)" "opened
 cathouse: another session is already open"
+"$C" lightsout "$W/side-c/.trees/in"; shared() { CATHOUSE_ALLOW_SHARED=1 $C exec "share$1-$X" "$W/side-c/.trees/in" echo "chat$1" </dev/null 2>/dev/null; }
+check "chats may share a working copy on purpose" "$(shared 1; shared 2)" "chat1
+chat2"
+"$C" rm "share1-$X"; "$C" rm "share2-$X"
 for t in side-c side-c/.trees/in side-c/part; do "$C" rm "$W/$t" >/dev/null 2>&1; done
 mkdir -p "$W/home/project" "$W/home/private"; git -C "$W/home" init -q
 check "a repository in the home folder isn't shared whole" "$(HOME=$W/home $C run "$W/home/project" ls "$W/home/private" </dev/null 2>&1)" "No such file"
@@ -119,6 +123,12 @@ check "agents commit as you" "$($C run "$W/plain" sh -c 'git init -q; git commit
 git -C "$W/plain" config user.name Local
 check "but a repository's own name wins" "$($C run "$W/plain" sh -c 'git commit -q --allow-empty -m y; git log -1 --format=%an' </dev/null 2>&1)" "Local"
 unset GIT_CONFIG_GLOBAL; rm -rf "$W/plain/.git"
+mine() { ANTHROPIC_API_KEY=sk-personal ANTHROPIC_BASE_URL=http://elsewhere.invalid ANTHROPIC_CUSTOM_HEADERS=x:y ANTHROPIC_MODEL=mine "$C" run "$W/plain" sh -c 'echo "[$ANTHROPIC_API_KEY$ANTHROPIC_CUSTOM_HEADERS] $ANTHROPIC_BASE_URL $ANTHROPIC_MODEL"' </dev/null 2>&1; }
+check "keeps your shell's own keys out of a saved gateway" "$(mine)" "[] $(sed -n 's/^ANTHROPIC_BASE_URL=//p' "$HOME/.config/cathouse/env") mine"
+grep -v '^ANTHROPIC_' "$HOME/.config/cathouse/env" >"$W/unset"
+check "but uses them when nothing is saved" "$(CATHOUSE_ENV=$W/unset mine)" "[sk-personalx:y] http://elsewhere.invalid mine"
+check "won't share its own keys and history" "$($C run "$B" true </dev/null 2>&1; $C run "$HOME/.config" true </dev/null 2>&1; $C run "$B/claude" true </dev/null 2>&1 | grep -c 'saved keys')" "saved keys and every session's history. Choose a project folder.
+1"
 check "won't share the whole home folder" "$($C run "$HOME" true </dev/null 2>&1)" "whole home folder"
 mkdir "$W/bin"; printf '#!/bin/sh\ncase "$*" in "list ^cathouse"*"-c s -f csv") echo no >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/bin/incus"; chmod +x "$W/bin/incus"
 $C run "$W/plain" sudo touch /opt/precious </dev/null
@@ -225,7 +235,7 @@ if [ -x "${C%/*}/opencode-real" ]; then
   grep -vE '^(ANTHROPIC|CATHOUSE_CODEX)_' "$HOME/.config/cathouse/env" >"$W/direct"; echo CATHOUSE_CODEX_KEY=sk-not-real >>"$W/direct"
   direct() { env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN CATHOUSE_ENV="$W/direct" CATHOUSE_CODEX_URL=https://api.openai.com/v1 CATHOUSE_CODEX_KEY=sk-not-real "$C" run "$W/plain" "$@" </dev/null 2>&1; }
   check "OpenCode works with an OpenAI key of your own" "$(direct opencode run --help)" "opencode run"
-  check "serves T3 Code with one" "$(direct sh -c 'OPENCODE_PASSWORD=x timeout 8 opencode serve --stdio --hostname=127.0.0.1 --port=49777 </dev/zero')" "49777"
+  check "serves T3 Code with one" "$(direct sh -c 'sleep 9 | OPENCODE_PASSWORD=x timeout 8 opencode serve --stdio --hostname=127.0.0.1 --port=49777')" "49777"
   check "and won't start on a stranger's model when it's refused" "$(rm -rf "$B/opencode/state"; direct opencode run hello)" "with your API key"
   rm -rf "$B/opencode/state"; mv "$W/oc-state" "$B/opencode/state" 2>/dev/null
 fi
