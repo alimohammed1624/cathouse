@@ -22,7 +22,7 @@
 
 <p align="center">
   <img alt="Status: early prototype" src="https://img.shields.io/badge/status-early%20prototype-e0a800?style=flat-square">
-  <img alt="Platform: Ubuntu" src="https://img.shields.io/badge/platform-Ubuntu-informational?style=flat-square">
+  <img alt="Platforms: macOS and Ubuntu" src="https://img.shields.io/badge/platform-macOS%20%7C%20Ubuntu-informational?style=flat-square">
   <img alt="Agents: Claude Code and Codex" src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex-8a5cf6?style=flat-square">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3d7b46?style=flat-square"></a>
 </p>
@@ -50,20 +50,32 @@ gives each one its own disposable Linux container.
 
 ## Install
 
-You need Ubuntu, and [Claude Code](https://code.claude.com/docs) or [Codex](https://github.com/openai/codex).
+You need a Mac with [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) or an
+Ubuntu computer, and [Claude Code](https://code.claude.com/docs) or [Codex](https://github.com/openai/codex).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/alimohammed1624/cathouse/main/install.sh | sh
 ```
 
-The installer lists any system changes and asks before using sudo. It then asks for your
-[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) address and key. It takes about four
-minutes. Run it again to upgrade.
+The installer lists what it will change and asks first. Then it asks how your agents reach their
+models: a Claude or ChatGPT plan, an API key, or your own gateway, such as
+[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI). It takes a few minutes. Run it again to
+upgrade.
 
 <details>
 <summary><strong>What it changes on your computer</strong></summary>
 
 <br>
+
+**On a Mac**
+
+- Runs one Docker container called `cathouse`, which starts whenever Docker does. It's privileged and
+  can read and change files in your home folder, but each session only gets its own project folder.
+- Uses up to 15 GB of disk for sessions, inside Docker.
+- Uses ports 3780 and 3800–3849, on your Mac only. Dev servers in sessions appear on the latter.
+- Adds the `cathouse` command to `~/.local/bin`.
+
+**On Ubuntu**
 
 - Installs Incus and a few small tools, if they're missing.
 - Sets up Incus, if it isn't already, with up to 15 GB of disk for containers.
@@ -102,7 +114,14 @@ sh install.sh
 
 <br>
 
-This removes the services and every container. Your agent history stays in `~/.t3-cathouse`.
+On a Mac, this removes everything, including agent history:
+
+```sh
+docker rm -f cathouse && docker volume rm cathouse-incus cathouse-home
+rm ~/.local/bin/cathouse
+```
+
+On Ubuntu, this removes the services and every container. Your agent history stays in `~/.t3-cathouse`.
 
 ```sh
 systemctl --user disable --now cathouse cathouse-ports cathouse-clean.timer
@@ -161,7 +180,10 @@ running command, a preview in use or an `allnighter` keeps one going.
   ```
 
 - Sessions in the same project share its Git branches and settings, as Git worktrees normally do.
-- Files an agent creates with `sudo` inside the project folder belong to root on your computer too.
+- On a Mac, changes you make to files from the Mac may not trigger hot reload inside a session. Changes
+  the agent makes do.
+- On a Mac, Docker Desktop needs a paid plan at larger companies.
+- On Ubuntu, files an agent creates with `sudo` inside the project folder belong to root on your computer too.
 
 </details>
 
@@ -220,6 +242,9 @@ agent there. Apps connect through small wrappers that send each session's work i
 | `install.sh` | Prepares the system, then runs `setup.sh`. |
 | `setup.sh` | Builds the base container and sets up the services. |
 
+On a Mac, all of this runs in one Docker container, because the containers need Linux. `mac/` has its
+image and the `cathouse` command that passes everything through.
+
 Containers are copy-on-write copies of one base container, so a new one takes seconds and starts out
 using little disk. Other chats' worktrees are visible but read-only, because `git worktree prune`
 would otherwise unregister them.
@@ -238,6 +263,7 @@ your computer.
 deletes containers, so use a disposable machine with both agents pointed at `test/mock_model.py`.
 
 Tested with T3 Code 0.1.17, Claude Code 2.1.358, Codex 0.180.0 and Incus 6.0.5, on Ubuntu 26.04.
+All checks also pass on an M1 MacBook Air with 8 GB of memory, macOS 27.3 and Docker Desktop.
 In a load test with the stand-in model, a 128 GB computer ran 78 sessions at once inside a virtual machine.
 
 </details>
