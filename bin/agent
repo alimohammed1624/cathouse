@@ -19,6 +19,9 @@ for key in ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
     env.pop(key, None)
 
 
+configured = []
+
+
 def gateways():
     for provider, address, token in (
         ("anthropic", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"),
@@ -27,6 +30,7 @@ def gateways():
         url = env.get(address, "").rstrip("/")
         if not url or not env.get(token):
             continue
+        configured.append(address)
         if url == "https://api.openai.com/v1":
             env["OPENAI_API_KEY"] = env[token]
             continue
@@ -104,6 +108,10 @@ if args != ["--version"]:
         # With nothing chosen or used before, it would start on a free model hosted by someone else.
         if not chosen:
             config.setdefault("model", f"cathouse-{provider}/" + max(ids, key=lambda i: ("sonnet" in i, "claude" in i, i)))
+    started = not args or args[0] == "run" or args[0].startswith("-")
+    if configured and started and not chosen and "model" not in config and not {"-m", "--model"} & {a.split("=")[0] for a in args}:
+        sys.exit("cathouse: OpenCode would have started on a free model hosted by someone else, because your gateway gave no "
+                 "models. Check its address and key with  cathouse frontdesk  or choose a model with --model.")
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
     # A shared background service registration would point at another room's loopback.
     if args[:1] != ["serve"] and "--standalone" not in args:

@@ -23,6 +23,7 @@ OPENCODE=$(command -v opencode || true)
 for c in incus git jq sqlite3 python3; do command -v "$c" >/dev/null || { echo "Missing: $c" >&2; exit 1; }; done
 incus list </dev/null >/dev/null 2>&1 || { echo "Can't talk to Incus. Is it initialised, and are you in the incus-admin group?" >&2; exit 1; }
 
+mkdir -p -m 700 "$T3_HOME"; chmod 700 "$T3_HOME"
 mkdir -p "$APP" "$UNITS" "$(dirname "$ENVFILE")" "$T3_HOME/userdata" "$T3_HOME/claude"
 cp -r "$SRC/bin" "$SRC/shell" "$SRC/ui" "$SRC/uninstall.sh" "$APP/"
 mkdir -p "$HOME/.local/bin"; ln -sf "$APP/bin/cathouse" "$HOME/.local/bin/cathouse"
@@ -97,7 +98,8 @@ E
 fi
 
 if ! incus info cathouse-base </dev/null >/dev/null 2>&1; then
-  echo "cathouse: Building the base container. This can take a few minutes..."
+  echo "cathouse: Building the base container. This can take a few minutes."
+  echo "  - downloading Ubuntu"
   for try in 1 2 3 4; do   # the image is a large download
     incus launch -q "$IMAGE" cathouse-base -c security.nesting=true -c boot.autostart=false </dev/null >/dev/null && break
     incus delete -f cathouse-base </dev/null >/dev/null 2>&1 || true
@@ -105,6 +107,7 @@ if ! incus info cathouse-base </dev/null >/dev/null 2>&1; then
     sleep 5
   done
   trap 'echo "Base container failed; removing it." >&2; incus delete -f cathouse-base </dev/null' ERR
+  echo "  - installing Git, Docker and other tools in it"
   for _ in $(seq 1 60); do incus exec cathouse-base -- getent hosts archive.ubuntu.com </dev/null >/dev/null 2>&1 && break; sleep 1; done
   incus exec cathouse-base --env U="$(id -un)" --env N="$(id -u)" --env H="$HOME" --env DEBIAN_FRONTEND=noninteractive -- bash -ec '
     old=$(id -nu "$N" 2>/dev/null || true); [ -z "$old" ] || userdel -r "$old" 2>/dev/null || true
@@ -122,6 +125,7 @@ fi
 # profiles let bubblewrap create the namespaces for sandboxed Codex turns.
 if [ -n "$CODEX" ]; then
   if ! incus snapshot list cathouse-base -c n -f csv </dev/null | grep -x codex >/dev/null; then
+    echo "  - adding what Codex needs"
     incus start cathouse-base </dev/null
     trap 'incus stop -f cathouse-base </dev/null' ERR
     incus exec cathouse-base --env DEBIAN_FRONTEND=noninteractive -- bash -ec '

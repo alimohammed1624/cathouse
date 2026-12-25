@@ -64,14 +64,13 @@ status_of() { incus list "^$1\$" -c s -f csv </dev/null; }
 
 mounts_for() { # cwd container -> lines of: device, source, path in container, read-only
   local cwd=$1 root f g seen=() s i=0 cfg=${CLAUDE_CONFIG_DIR:-$T3_HOME/claude}
-  root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || root=$cwd
+  root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) && ! holds_home "$root" || root=$cwd   # dotfiles are often a repository
   # A folder session created by entertain may be reopened by name, including from the UI.
   if [ -d "$root/.git" ] && [ "${CATHOUSE_ALLOW_SHARED:-0}" != 1 ] && [ "$(thread_of "$2")" != "folder:$cwd" ]; then
     die "this session uses the project's own checkout, which others would share. Start it in a new worktree."; return 1
   fi
-  # Other worktrees must stay visible, or `git worktree prune` in one chat unregisters all the others.
-  case $root/ in "$T3_HOME"/worktrees/*) printf 'trees\t%s\t%s\ttrue\n' "$T3_HOME/worktrees" "$T3_HOME/worktrees" ;; esac
   printf 'work\t%s\t%s\tfalse\n' "$root" "$root"
+  printf 'gitcli\t%s\t/usr/local/bin/git\ttrue\n' "$(dirname "$BIN")/shell/git"
   while IFS= read -r f; do
     g=$(git -C "${f%/.git}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
     for s in "$root" "${seen[@]}"; do case $g/ in "$s"/*) continue 2 ;; esac; done
@@ -115,37 +114,30 @@ mounts_for() { # cwd container -> lines of: device, source, path in container, r
   [ ! -x "$CLAUDE" ] || printf 'cli\t%s\t/usr/local/bin/claude\ttrue\n' "$(readlink -f "$CLAUDE")"
 }
 
-sync_mounts() { # container cwd; re-attaches folders if any moved, or was deleted and recreated
-  local n=$1 list want dev src path ro shift
+# Attaches folders, and re-attaches any that moved or were replaced. Leaves the rest alone, as agents may be working in them.
+sync_mounts() { # container cwd
+  local n=$1 list devices known dev src path ro id shift moved=() m want=" "
   list=$(mounts_for "$2" "$n") || return 1
   list+=$'\n'"env"$'\t'"$RUN/$n"$'\t'"/var/lib/cathouse"$'\t'"false"
-  want=$(while IFS=$'\t' read -r dev src path ro; do echo "$dev $src $path $(stat -Lc %d:%i "$src")" || exit 1; done <<<"$list" | sha256sum | cut -c1-16) || return 1
-  [ "$(incus config get "$n" user.cathouse.mounts </dev/null)" != "$want" ] || return 0
-  for dev in $(devices_of "$n"); do
-    case $dev in trees|work|git*|claude|attach|cli|codex*|pi*|opencode|opencodecli|opencodereal|env) q config device remove "$n" "$dev" || return 1 ;; esac
-  done
+  devices=$'\n'$(devices_of "$n")$'\n'; known=" $(incus config get "$n" user.cathouse.mounts </dev/null) "; id=
   while IFS=$'\t' read -r dev src path ro; do
+    id=$(echo "$src $path $ro $(stat -Lc %d:%i "$src")" | sha256sum | cut -c1-12) || return 1
+    want+="$dev=$id "
+    if [[ $devices == *$'\n'$dev$'\n'* ]]; then
+      for m in "${moved[@]}"; do case $path/ in "$m"/*) known=${known/ $dev=$id / } ;; esac; done   # hidden under one that moved
+      [[ $known != *" $dev=$id "* ]] || continue
+      q config device remove "$n" "$dev" || return 1
+    fi
     # Folders shared from a Mac already belong to whoever opens them, and can't be shifted.
     [[ $(stat -f -c %T "$src") == fuse* ]] && shift=false || shift=true
     q config device add "$n" "$dev" disk source="$src" path="$path" readonly="$ro" shift="$shift" || return 1
+    moved+=("$path")
   done <<<"$list"
-  q config set "$n" user.cathouse.mounts="$want" user.cathouse.cwd="$2" ${profile:+user.cathouse.profile="$profile"}
-}
-
-# Git forgets worktrees it can't see, so `git worktree prune` in one session would unregister the others. Shows it their .git files.
-sync_peers() { # container cwd
-  local n=$1 root repo tree dev want="" have shift
-  root=$(git -C "$2" rev-parse --show-toplevel 2>/dev/null) || root=$2
-  have=$(devices_of "$n" | grep '^peer') || true
-  while IFS= read -r tree; do
-    case $tree/ in "$root"/*) continue ;; "$T3_HOME"/worktrees/*) case $root/ in "$T3_HOME"/worktrees/*) continue ;; esac ;; esac
-    [ -f "$tree/.git" ] || continue
-    dev=peer$(printf %s "$tree" | sha256sum | cut -c1-12); want+=" $dev"
-    [[ $'\n'$have$'\n' != *$'\n'$dev$'\n'* ]] || continue
-    [[ $(stat -f -c %T "$tree") == fuse* ]] && shift=false || shift=true
-    q config device add "$n" "$dev" disk source="$tree/.git" path="$tree/.git" readonly=true required=false shift="$shift" || return 1
-  done < <(find "$root" -maxdepth 3 -name .git 2>/dev/null | while IFS= read -r repo; do git -C "${repo%/.git}" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | sed 1d; done | sort -u)
-  for dev in $have; do [[ " $want " == *" $dev "* ]] || q config device remove "$n" "$dev" || return 1; done
+  for dev in $devices; do
+    case $dev in trees|work|git*|claude|attach|cli|codex*|pi*|opencode|opencodecli|opencodereal|env)
+      [[ $want == *" $dev="* ]] || q config device remove "$n" "$dev" || return 1 ;; esac
+  done
+  [ "$known" = "$want" ] || q config set "$n" user.cathouse.mounts="${want:1:-1}" user.cathouse.cwd="$2" ${profile:+user.cathouse.profile="$profile"}
 }
 
 # Agents commit as you. This is Git's lowest priority, so a repository's own settings still win.
@@ -154,7 +146,7 @@ identify() { # container cwd
   name=$(${MAC:+env GIT_CONFIG_GLOBAL="$MAC/.gitconfig"} git -C "$2" config user.name) || true
   email=$(${MAC:+env GIT_CONFIG_GLOBAL="$MAC/.gitconfig"} git -C "$2" config user.email) || true
   [ "$(incus config get "$n" user.cathouse.git </dev/null)" != "$name <$email>" ] || return 0
-  incus exec "$n" -- sh -c '[ -z "$1" ] || git config --system user.name "$1"; [ -z "$2" ] || git config --system user.email "$2"' sh "$name" "$email" </dev/null &&
+  incus exec "$n" -- sh -c 'git config --system gc.worktreePruneExpire never; [ -z "$1" ] || git config --system user.name "$1"; [ -z "$2" ] || git config --system user.email "$2"' sh "$name" "$email" </dev/null &&
     q config set "$n" user.cathouse.git="$name <$email>"
 }
 
@@ -240,14 +232,14 @@ start() { # thread-id cwd
     if [ -z "$exists" ] && [ -z "${refreshing:-}" ] && [ -n "$(status_of "$old")" ]; then q rename "$old" "$n" || exit 1; exists=yes; fi
     if [ -z "$exists" ]; then
       copy_base "$n" "$1" "$cwd" || exit 1
-      equip "$n" && sync_mounts "$n" "$cwd" && sync_peers "$n" "$cwd" && sync_gateways "$n" || { q delete -f "$n" 2>/dev/null; exit 1; }
+      equip "$n" && sync_mounts "$n" "$cwd" && sync_gateways "$n" || { q delete -f "$n" 2>/dev/null; exit 1; }
     else
       # Claude and Codex get different folders from Pi and OpenCode, so they can't use one container at the same time.
       was=$(incus config get "$n" user.cathouse.profile </dev/null)
       if [ -n "${profile:-}" ] && [ "${was:-plan}" != "$profile" ] && pgrep -u "$(id -u)" -f "^incus exec $n " >/dev/null; then
         die "another agent is still running in this session. Wait for it to finish, or give each agent its own Git worktree."; exit 1
       fi
-      sync_mounts "$n" "$cwd" && sync_peers "$n" "$cwd" && sync_gateways "$n" || exit 1
+      sync_mounts "$n" "$cwd" && sync_gateways "$n" || exit 1
     fi
     if [ -n "${OPENCODE_PASSWORD:-}" ] && [ "${profile:-}" = api ] && ! devices_of "$n" | grep -x ocapi >/dev/null; then
       q config device add "$n" ocapi proxy listen="unix:$RUN/$n.sock" connect=tcp:127.0.0.1:49491 uid="$(id -u)" mode=0600 || exit 1
@@ -302,7 +294,7 @@ clean() {
       elif [ "$(status_of "$n")" = RUNNING ]; then
         # T3 Code can recreate a worktree while its agent is still running.
         cwd=$(incus config get "$n" user.cathouse.cwd </dev/null)
-        [ ! -d "$cwd" ] || { sync_mounts "$n" "$cwd" && sync_peers "$n" "$cwd"; }
+        [ ! -d "$cwd" ] || sync_mounts "$n" "$cwd"
       fi
     ) || true
   done < <(incus list '^cathouse-[0-9a-f]{12}$' -c n,user.cathouse.thread -f csv </dev/null)
@@ -350,13 +342,12 @@ lineup() {
 }
 thread_of() { incus config get "$(name_of "$1")" user.cathouse.thread </dev/null; }
 folder() { # path -> its full path, if it can be shared
-  local path home
+  local path
   [ -d "$1" ] && path=$(realpath -e "$1") || { die "there's no folder at $1"; return 1; }
-  for home in "$HOME" $MAC; do
-    case $home/ in "${path%/}"/*) die "that would share your whole home folder, with everything in it. Choose a project folder inside it."; return 1 ;; esac
-  done
+  ! holds_home "$path" || { die "that would share your whole home folder, with everything in it. Choose a project folder inside it."; return 1; }
   echo "$path"
 }
+holds_home() { local home; for home in "$HOME" $MAC; do case $home/ in "${1%/}"/*) return 0 ;; esac; done; return 1; }
 session() { # what someone typed -> container name, if there is one
   local n
   [ -n "$1" ] || { die "which session? Give its project folder, or its name from:  cathouse lineup"; return 1; }

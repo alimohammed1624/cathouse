@@ -39,7 +39,7 @@ check "and leaves the other running" "$(incus exec "$($C name "$T2")" -- curl -s
 
 say "$T1" 'RUN: git worktree prune --expire now; echo pruned' >/dev/null
 check "pruning in chat 1 leaves chat 2's checkout working" "$(say "$T2" 'RUN: git status --short --branch')" "## b$X"
-check "another chat's files are read-only" "$(say "$T1" "RUN: touch $(tree "b$X")/x 2>&1; true")" "Read-only"
+check "and can't see another chat's files" "$(say "$T1" "RUN: ls $(tree "b$X") 2>&1; true")" "No such file"
 
 check "the project's own checkout is refused" "$(cd "$W/repo" && $C start "e2e-bad-$X" "$W/repo" 2>&1)" "Start it in a new worktree"
 check "a failed setup is reported" "$(cd "$W" && mkdir -p bad && CLAUDE_CONFIG_DIR=$W/bad $C start "e2e-bad-$X" "$W/bad" 2>&1; echo "exit=$?")" "exit=1"
@@ -85,13 +85,19 @@ check "a missing session is explained" "$($C lightsout "$W" 2>&1; echo "exit=$?"
 check "a missing folder is explained" "$($C entertain "$W/nowhere" true 2>&1)" "there's no folder at"
 
 git -C "$W/repo" worktree add -q "$W/side-a" -b "sa$X"; git -C "$W/repo" worktree add -q "$W/side-b" -b "sb$X"
-$C run "$W/side-a" git worktree prune --expire now </dev/null 2>&1
-check "pruning in a terminal session leaves other worktrees alone" "$(git -C "$W/side-b" status -sb 2>&1; git -C "$W/repo" worktree list | grep -c side-)" "## sb$X
-2"
-check "and it can't change them" "$($C run "$W/side-a" sh -c "echo x >>$W/side-b/.git" </dev/null 2>&1)" "Read-only"
-$C run "$W/side-b" git worktree list </dev/null >/dev/null; "$C" rm "$W/side-b"; git -C "$W/repo" worktree remove --force "$W/side-b"
-check "and still works once one is removed" "$($C lightsout "$W/side-a"; $C run "$W/side-a" echo up </dev/null 2>&1)" "up"
+$C run "$W/side-a" true </dev/null; git -C "$W/repo" worktree add -q "$W/side-c" -b "sc$X"   # one from before, one from after it started
+$C run "$W/side-a" sh -c "git worktree prune --expire now; git -C . gc -q; git worktree remove --force $W/side-b" </dev/null >/dev/null 2>&1
+check "a terminal session can't unregister other worktrees" "$(git -C "$W/side-b" status -sb 2>&1; git -C "$W/side-c" status -sb 2>&1)" "## sb$X
+## sc$X"
+check "but can make and remove its own" "$($C run "$W/side-a" sh -c 'git worktree add -q inner -b "in$$" && git worktree remove inner && echo made' </dev/null 2>&1)" "made"
 "$C" rm "$W/side-a"
+mkdir -p "$W/home/project" "$W/home/private"; git -C "$W/home" init -q; mkdir "$W/claude-config"
+check "a repository in the home folder isn't shared whole" "$(HOME=$W/home CLAUDE_CONFIG_DIR=$W/claude-config $C run "$W/home/project" ls "$W/home/private" </dev/null 2>&1)" "No such file"
+"$C" rm "$W/home/project"
+$C run "$W/plain" sleep 12 </dev/null & sleep 4; before=$(incus config device show "$p" </dev/null | sha256sum)
+cp "$(readlink -f ~/.local/bin/claude)" "$W/claude-new"; chmod +x "$W/claude-new"
+check "an agent's update doesn't disturb a running session" "$($C run "$W/plain" sh -c 'sleep 4; ls made && pwd' </dev/null 2>&1 & sleep 2; CATHOUSE_REAL_CLAUDE=$W/claude-new $C run "$W/plain" true </dev/null; wait $!)" "$W/plain"
+wait
 export GIT_CONFIG_GLOBAL=$W/gitconfig; git config --global user.name "Some One"; git config --global user.email one@example.invalid
 check "agents commit as you" "$($C run "$W/plain" sh -c 'git init -q; git commit -q --allow-empty -m x; git log -1 --format="%an <%ae>"' </dev/null 2>&1)" "Some One <one@example.invalid>"
 git -C "$W/plain" config user.name Local
@@ -149,6 +155,12 @@ RUN: read x; echo "$x-$(hostname)"')" "from-stdin-$m"
   wait "$interrupt"
   check "Codex interrupt stops a sandboxed process" "$(cat "$W/int")" stopped
   check "Codex refuses the shared checkout" "$(cat "$W/int")" refused
+fi
+if [ -x "${C%/*}/opencode-real" ]; then
+  sed 's#^ANTHROPIC_BASE_URL=.*#ANTHROPIC_BASE_URL=http://127.0.0.1:9#; s#^CATHOUSE_CODEX_URL=.*#CATHOUSE_CODEX_URL=http://127.0.0.1:9/v1#' "$HOME/.config/cathouse/env" >"$W/deaf"
+  mv "$B/opencode/state" "$W/oc-state" 2>/dev/null
+  check "OpenCode never falls back to a stranger's model" "$(CATHOUSE_ENV=$W/deaf CATHOUSE_CODEX_URL=http://127.0.0.1:9/v1 $C run "$W/plain" opencode run hello </dev/null 2>&1)" "your gateway gave no models"
+  rm -rf "$B/opencode/state"; mv "$W/oc-state" "$B/opencode/state" 2>/dev/null
 fi
 for agent in pi opencode; do
   [ -x "${C%/*}/$agent-real" ] || continue

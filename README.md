@@ -143,6 +143,7 @@ Swap `claude` for `codex`, `pi`, `opencode` or any other command. Leave it out a
 Pi and OpenCode use your API keys or gateway. For a gateway, pick a `cathouse-anthropic` or
 `cathouse-openai` model. Claude and ChatGPT plan sign-ins stay with their own agents. To sign in
 separately, use Pi's `/login` in a room or run `cathouse entertain ~/code/my-app opencode auth login`.
+With none of these, OpenCode starts on its own free hosted model.
 Settings and history stay in `~/.t3-cathouse/pi` and `~/.t3-cathouse/opencode`.
 
 A folder always gets the same container. To run several agents on one project, give each its own Git
@@ -249,6 +250,7 @@ agent there. Apps connect through small wrappers that send each session's work i
 | `bin/pi` | Runs Pi and T3 Code's permission checks in the chat's container. |
 | `bin/opencode` | Routes T3 Code's requests and events to one OpenCode 2 server per chat. |
 | `bin/agent` | Gives Pi and OpenCode their settings, history and gateway models. |
+| `shell/git` | Git inside containers. Stops one session from unregistering another's worktree. |
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
 | `bin/cathouse-ui`, `ui/` | The front desk page. |
 | `bin/cathouse-ports` | Makes dev servers inside containers show up in T3 Code, under the right chat. |
@@ -260,8 +262,8 @@ On a Mac, all of this runs in one Docker container, because the containers need 
 image and the `cathouse` command that passes everything through.
 
 Containers are copy-on-write copies of one base container, so a new one takes seconds and starts out
-using little disk. A project's other worktrees are visible but read-only, because `git worktree prune`
-would otherwise unregister them.
+using little disk. A session can't see a project's other worktrees, so `git worktree prune` does nothing
+inside a container: it would unregister them.
 
 If a container can't start, the session fails with an error. It never falls back to running on
 your computer.
