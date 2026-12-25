@@ -1,0 +1,93 @@
+#!/usr/bin/python3 -I
+"""Makes dev servers inside chats' containers show up in T3 Code.
+
+T3 Code links a listening port to a chat by reading T3CODE_THREAD_ID from the process that owns it. So for each
+port a container listens on, this runs a small forwarder on this computer with that variable set. It uses the same
+port number when it's free, and the next free one otherwise.
+"""
+import asyncio, json, os, re, signal, socket, subprocess, sys, time
+from pathlib import Path
+
+RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "motel"
+SKIP = {int(os.environ.get("MOTEL_T3_PORT", "3780"))}
+NAME = re.compile(r"motel-[0-9a-f]{12}")
+
+def incus(*args):
+    return subprocess.run(["incus", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+
+def containers():
+    """Running chats' containers, as name -> (thread id, process id, devices)."""
+    r = incus("query", "/1.0/instances?recursion=2")
+    if r.returncode: raise RuntimeError(r.stderr.strip())
+    return {i["name"]: (i["config"].get("user.motel.thread", ""), i["state"]["pid"], i["devices"])
+            for i in json.loads(r.stdout) if NAME.fullmatch(i["name"]) and i["status"] == "Running"}
+
+def listeners(pid):
+    """Ports open on loopback or every address in that process's network, as port -> address to connect to."""
+    found = {}
+    for table, addresses in (("tcp6", {"0" * 32: "[::1]", "0" * 24 + "01000000": "[::1]"}), ("tcp", {"00000000": "127.0.0.1", "0100007F": "127.0.0.1"})):
+        try: rows = Path(f"/proc/{pid}/net/{table}").read_text().splitlines()[1:]
+        except OSError: continue
+        for row in rows:
+            _, local, _, state = row.split()[:4]
+            address, port = local.split(":")
+            if state == "0A" and address in addresses and 1024 <= int(port, 16) < 32768: found[int(port, 16)] = addresses[address]
+    return {p: a for p, a in found.items() if p not in SKIP}
+
+def stop_server(name, port):
+    incus("exec", name, "--", "sh", "-c", f"ss -Hltnp 'sport = :{port}' | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u | xargs -r kill")
+    print(f"{name}: port {port} stopped from T3 Code", flush=True)
+
+def free_port(wanted):
+    for port in range(wanted, min(wanted + 200, 65536)):
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try: s.bind(("127.0.0.1", port)); return port
+            except OSError: continue
+    raise RuntimeError(f"no free port near {wanted}")
+
+async def forward(port, path, used):
+    async def pipe(reader, writer):
+        try:
+            while data := await reader.read(65536): writer.write(data); await writer.drain()
+            writer.write_eof()
+        except OSError: writer.close()
+    async def client(reader, writer):
+        try:
+            Path(used).touch()   # looking at a preview counts as activity
+            up_reader, up_writer = await asyncio.open_unix_connection(path)
+        except OSError: writer.close(); return
+        await asyncio.gather(pipe(reader, up_writer), pipe(up_reader, writer))
+        up_writer.close(); writer.close()
+    async with await asyncio.start_server(client, "127.0.0.1", port) as server: await server.serve_forever()
+
+def watch():
+    sockets = RUN / "ports"; sockets.mkdir(mode=0o700, parents=True, exist_ok=True)
+    running = {}   # (container, port) -> forwarder
+    def close(key):
+        running.pop(key).kill(); incus("config", "device", "remove", key[0], f"port{key[1]}")
+        (sockets / f"{key[0]}-{key[1]}").unlink(missing_ok=True)
+    while True:
+        try:
+            wanted = {}
+            for name, (thread, pid, devices) in containers().items():
+                ports = listeners(pid); wanted.update({(name, port): (thread, address) for port, address in ports.items()})
+                for device in devices:   # left over from an earlier run
+                    if re.fullmatch(r"port\d+", device) and (name, int(device[4:])) not in running: incus("config", "device", "remove", name, device)
+            for key in [k for k, p in running.items() if k not in wanted or p.poll() is not None]:
+                if key in wanted and running[key].poll() == -signal.SIGTERM:   # T3 Code's Stop button
+                    stop_server(*key); wanted.pop(key)
+                close(key)
+            for (name, port), (thread, address) in wanted.items():
+                if (name, port) in running: continue
+                path = sockets / f"{name}-{port}"; path.unlink(missing_ok=True)
+                r = incus("config", "device", "add", name, f"port{port}", "proxy", "bind=host", f"listen=unix:{path}", f"connect=tcp:{address}:{port}", f"uid={os.getuid()}", f"gid={os.getgid()}", "mode=0600")
+                if r.returncode: print(f"{name}: port {port}: {r.stderr.strip()}", flush=True); continue
+                here = free_port(port)
+                running[name, port] = subprocess.Popen([__file__, "forward", str(here), path, RUN / name / "used"], env={**os.environ, "T3CODE_THREAD_ID": thread}, start_new_session=True)
+                print(f"{name}: port {port} is at http://localhost:{here}", flush=True)
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error: print(f"motel-ports: {error}", file=sys.stderr, flush=True)
+        time.sleep(3)
+
+if sys.argv[1:2] == ["forward"]: asyncio.run(forward(int(sys.argv[2]), sys.argv[3], sys.argv[4]))
+else: watch()

@@ -68,6 +68,16 @@ Restart=on-failure
 [Install]
 WantedBy=default.target
 E
+cat >"$UNITS/motel-ports.service" <<E
+[Unit]
+Description=Show dev servers from chats' containers in T3 Code
+[Service]
+Environment=MOTEL_T3_PORT=$PORT
+ExecStart=$APP/bin/motel-ports
+Restart=on-failure
+[Install]
+WantedBy=default.target
+E
 cat >"$UNITS/motel-housekeeping.service" <<E
 [Unit]
 Description=Remove archived chats' containers and stop idle ones
@@ -85,7 +95,7 @@ OnUnitActiveSec=1min
 WantedBy=timers.target
 E
 systemctl --user daemon-reload
-systemctl --user enable -q --now motel-housekeeping.timer motel.service
+systemctl --user enable -q --now motel-housekeeping.timer motel.service motel-ports.service
 echo "Done. Model settings: $ENVFILE (then: systemctl --user restart motel)"
 echo "Add a project:  t3 project add --base-dir $T3_HOME <path>"
 echo "Pair T3 Code:   t3 pair --base-dir $T3_HOME"

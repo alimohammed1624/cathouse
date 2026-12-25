@@ -24,6 +24,14 @@ T1=$(jq -r .threadId "$W/1"); T2=$(jq -r .threadId "$W/2")
 check "chat 1 has port 3000 and Docker" "$(cat "$W/1")" "port=200 docker="
 check "chat 2 has them at the same time" "$(cat "$W/2")" "port=200 docker="
 
+web() { say "$1" "RUN: mkdir -p /tmp/w && echo page-$2 >/tmp/w/index.html; (cd /tmp/w && setsid python3 -m http.server 4321 >/dev/null 2>&1 &); sleep 1; echo up" >/dev/null; }
+pages() { journalctl --user -u motel-ports -o cat --no-pager --since "$S" | sed -n "s/.*port 4321 is at //p" | while read -r u; do curl -s -m 3 "$u"; done | sort | paste -sd' '; }
+S=$(date '+%F %T'); web "$T1" one & web "$T2" two & wait; sleep 8
+check "both chats' dev servers are reachable from here" "$(pages)" "page-one page-two"
+pkill -TERM -f "motel-ports forward .*/$($C name "$T1")-4321 "; sleep 7
+check "stopping one from T3 Code stops the real server" "$(incus exec "$($C name "$T1")" -- sh -c 'curl -s -m 2 localhost:4321 || echo stopped' </dev/null)" "stopped"
+check "and leaves the other running" "$(incus exec "$($C name "$T2")" -- curl -s -m 2 localhost:4321 </dev/null)" "page-two"
+
 say "$T1" 'RUN: git worktree prune --expire now; echo pruned' >/dev/null
 check "pruning in chat 1 leaves chat 2's checkout working" "$(say "$T2" 'RUN: git status --short --branch')" "## b$X"
 check "another chat's files are read-only" "$(say "$T1" "RUN: touch $(tree "b$X")/x 2>&1; true")" "Read-only"

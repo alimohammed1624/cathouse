@@ -19,6 +19,7 @@ A second, unmodified T3 Code server runs next to your normal one. Two small wrap
 | `bin/claude` | T3 Code runs this as its Claude binary. It starts the real one inside the chat's container. |
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
 | `bin/motel` | Creates, starts, stops and removes containers. |
+| `bin/motel-ports` | Makes dev servers inside containers show up in T3 Code, under the right chat. |
 | `install.sh` | Builds the base container and sets up the services. |
 | `test/e2e.sh` | Checks all of this on a disposable machine, using a stand-in model. |
 
@@ -63,7 +64,7 @@ To keep it running after you log out, run `sudo loginctl enable-linger $USER`.
 
 Project files live in a Git worktree outside the container. T3 Code manages those, so push anything you care about.
 
-Containers stop after 30 minutes without chat activity and start again with the next message. An open terminal keeps one running; a dev server does not.
+Containers stop after 30 minutes without chat activity and start again with the next message. An open terminal or a preview in use keeps one running.
 
 By default, each container gets 2 CPUs, 2 GB of memory and 10 GB of disk, and three can run at once. At that limit, the longest-idle one is stopped to make room. You can change all of this in `~/.config/motel/env`.
 
@@ -74,7 +75,7 @@ By default, each container gets 2 CPUs, 2 GB of memory and 10 GB of disk, and th
 - Chats in the same project share its Git branches and settings, as T3 Code worktrees normally do.
 - Files an agent creates with `sudo` inside the project folder belong to root on your computer too.
 - GitHub logins are not passed into containers. Push from T3 Code's Git menu instead.
-- Dev servers run inside the container, so T3 Code's preview can't find them yet.
+- If two chats use the same port, the second one gets the next free number on your computer. T3 Code shows the right one for each chat, but an agent will still mention its own number.
 - T3 Code's file viewer, Git actions and browser run outside the containers.
 - Cleanup reads T3 Code's internal database without changing it. A T3 Code update could break that.
 - This keeps chats out of each other's way. It is not a security boundary: every container can read the model key, the project's Git data and the shared Claude settings and history.
@@ -84,7 +85,7 @@ By default, each container gets 2 CPUs, 2 GB of memory and 10 GB of disk, and th
 This deletes the chats' containers and the services, but keeps chat history in `~/.t3-motel`:
 
 ```sh
-systemctl --user disable --now motel motel-housekeeping.timer
+systemctl --user disable --now motel motel-ports motel-housekeeping.timer
 incus list '^motel-' -c n -f csv | xargs -r -n1 incus delete -f
 ```
 
