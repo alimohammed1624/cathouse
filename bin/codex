@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import uuid
 
 HERE = Path(__file__).resolve().parent
 REAL = str((HERE / "codex-real").resolve())
@@ -34,6 +35,10 @@ def emit(message):
     sys.stdout.buffer.flush()
 
 
+class StartupError(Exception):
+    pass
+
+
 class Server:
     def __init__(self, process, room):
         self.process = process
@@ -55,9 +60,21 @@ class Server:
         self.send(dict(id=ident, method=method, params=params))
         return await reply
 
+    async def stderr(self):
+        reason = None
+        async for line in self.process.stderr:
+            sys.stderr.buffer.write(line)
+            sys.stderr.buffer.flush()
+            if line.startswith(b"cathouse: "):
+                reason = line.decode(errors="replace").strip()
+        return reason
+
     async def receive(self):
+        errors = asyncio.create_task(self.stderr()) if self.room else None
+        started = False
         try:
             async for line in self.process.stdout:
+                started = True
                 msg = json.loads(line)
                 if "method" not in msg:
                     self.pending.pop(msg["id"]).set_result(msg)
@@ -98,15 +115,17 @@ class Server:
             for ident, (server, _) in list(questions.items()):
                 if server is self:
                     del questions[ident]
+            reason = await errors if errors and not started else None
             for reply in self.pending.values():
                 if not reply.done():
-                    reply.set_exception(RuntimeError("Codex app-server exited"))
+                    reply.set_exception(StartupError(reason) if reason else RuntimeError("Codex app-server exited"))
 
 
 async def launch(room=None, cwd=None):
     cmd = [REAL] if not room else [HERE / "cathouse", "exec", room, cwd, "/usr/local/bin/codex"]
     process = await asyncio.create_subprocess_exec(
-        *cmd, *ARGS, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=128 << 20)
+        *cmd, *ARGS, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE if room else None, limit=128 << 20)
     server = Server(process, room)
     if room:
         reply = await server.request("initialize", initialization)
@@ -158,7 +177,14 @@ async def route(msg):
         # sends turn/start directly, without another thread/resume.
         elif not server and method == "turn/start" and tid in resume:
             options = resume[tid]
-            server = await guest(options["config"][THREAD], params.get("cwd") or options["cwd"], tid)
+            try:
+                server = await guest(options["config"][THREAD], params.get("cwd") or options["cwd"], tid)
+            except StartupError as e:
+                # T3 hides turn/start RPC errors, but shows a failed turn's error.
+                turn = dict(id=str(uuid.uuid4()), items=[], status="inProgress")
+                emit(dict(id=msg["id"], result=dict(turn=turn)))
+                turn.update(status="failed", error=dict(message=str(e)))
+                return emit(dict(method="turn/completed", params=dict(threadId=tid, turn=turn)))
             loaded = await server.request("thread/resume", options)
             if "error" in loaded:
                 return emit({**loaded, "id": msg["id"]})
@@ -187,7 +213,8 @@ async def route(msg):
         emit(reply)
     except Exception as e:
         if "id" in msg and "method" in msg:
-            emit(dict(id=msg["id"], error=dict(code=-32603, message=f"cathouse: {e}")))
+            message = str(e) if isinstance(e, StartupError) else f"cathouse: {e}"
+            emit(dict(id=msg["id"], error=dict(code=-32603, message=message)))
 
 
 async def main():

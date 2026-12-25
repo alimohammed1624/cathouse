@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
@@ -64,11 +65,16 @@ class GuestConnection(http.client.HTTPConnection):
         self.sock.connect(self.host)
 
 
+class StartupError(Exception):
+    pass
+
+
 class Server:
     def __init__(self, thread, cwd):
         self.thread = thread
         self.lock = threading.Lock()
         self.process = None
+        self.start_error = None
         if thread:
             name = subprocess.check_output([HERE / "cathouse", "name", thread], text=True).strip()
             self.socket = str(RUN / (name + ".sock"))
@@ -89,10 +95,27 @@ class Server:
             # --stdio closes the server on EOF, including when T3 kills this router.
             proc = subprocess.Popen([*self.cmd, "serve", "--stdio", "--hostname=127.0.0.1",
                                      "--port=49491" if self.thread else "--port=0"],
-                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=HOME,
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=HOME,
                                     env={**os.environ, "T3CODE_THREAD_ID": self.thread or ""})
+
+            def stderr():
+                nonlocal reason
+                for line in proc.stderr:
+                    sys.stderr.buffer.write(line)
+                    sys.stderr.buffer.flush()
+                    if line.startswith(b"cathouse: "):
+                        reason = line.decode(errors="replace").strip()
+
+            reason = None
+            errors = threading.Thread(target=stderr, daemon=True)
+            errors.start()
             try:
-                self.port = urlsplit(json.loads(proc.stdout.readline())["url"]).port
+                line = proc.stdout.readline()
+                if not line and self.thread:
+                    errors.join()
+                    if reason:
+                        raise StartupError(reason)
+                self.port = urlsplit(json.loads(line)["url"]).port
                 if self.thread:
                     stream = self.connection()
                     stream.request("GET", "/api/event", headers={"Authorization": AUTH})
@@ -123,7 +146,20 @@ class Server:
             proc.wait()
 
     def request(self, method, path, body):
-        self.start()
+        # T3 re-registers its tools before each prompt. It hides a failure here
+        # and rewrites the instructions without tools. Fail that prompt instead.
+        if method == "PUT" and path.startswith("/api/experimental/mcp/t3-code-"):
+            self.start_error = None
+            try:
+                self.start()
+            except StartupError as error:
+                self.start_error = str(error)
+                return 204, None, b""
+        elif self.start_error and path.split("?")[0].endswith("/prompt"):
+            reason, self.start_error = self.start_error, None
+            raise StartupError(reason)
+        else:
+            self.start()
         conn = self.connection()
         conn.request(method, path, body or None, {"Authorization": AUTH, "Content-Type": "application/json"})
         response = conn.getresponse()
@@ -184,6 +220,24 @@ class Handler(BaseHTTPRequestHandler):
                     status, kind, data = 204, None, b""
                 else:
                     status, kind, data = room.request(self.command, self.path, body)
+        except StartupError as error:
+            # T3 reads typed HTTP errors during session creation and events during a turn.
+            prompt = re.fullmatch(r"/api/session/([^/]+)/prompt", path)
+            ident = json.loads(body).get("id") if prompt and body else None
+            if ident and self.command == "POST" and listeners:
+                sid, now = prompt[1], int(time.time() * 1000)
+                event = dict(type="session.execution.failed", id=f"evt_{now}", created=now,
+                             durable=dict(aggregateID=sid, seq=0, version=1),
+                             data=dict(sessionID=sid, error=dict(type="cathouse", message=str(error))))
+                for client in listeners.copy():
+                    client.put(f"data: {json.dumps(event)}\n\n".encode())
+                status, kind = 200, "application/json"
+                item = dict(id=ident, sessionID=sid, type="user", delivery="steer",
+                            time=dict(created=now), payload=dict(text=""))
+                data = json.dumps(dict(data=item)).encode()
+            else:
+                status, kind = 400, "application/json"
+                data = json.dumps(dict(_tag="InvalidRequestError", message=str(error))).encode()
         except Exception as error:
             print("cathouse: OpenCode", self.command, path, type(error).__name__, file=sys.stderr)
             status, kind = 502, "application/json"

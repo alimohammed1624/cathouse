@@ -165,4 +165,33 @@ RUN: $guard && cat /proc/sys/kernel/hostname > host && cp host /tmp/$agent-$X &&
   check "$agent refuses the shared checkout" "$(cat "$W/int")" refused
   check "$agent gets the image and interrupt stops the process" "$(cat "$W/int")" stopped
 done
+# Fill all three places, then free one for each retry. Use the same chat throughout.
+cleanup
+T1= T2=full-a-$X T3=full-b-$X T4=full-c-$X
+for t in "$T2" "$T3" "$T4"; do
+  "$C" start "$t" "$W/plain" >/dev/null && "$C" overnight "$t"
+done
+full="cathouse: 3 sessions are already working. Wait for one to finish, or raise CATHOUSE_MAX_RUNNING."
+for agent in claudeAgent codex pi opencode; do
+  [ "$agent" = claudeAgent ] || [ -x "${C%/*}/$agent-real" ] || continue
+  case $agent in
+    claudeAgent) model=claude-sonnet-5-6 ;;
+    codex) model=${CATHOUSE_TEST_MODEL:-gpt-6.3-astra} ;;
+    *) model=cathouse-anthropic/claude-sonnet-5-6 ;;
+  esac
+  branch=full-$agent-$X
+  timeout 60 t3 thread start --base-dir "$B" "$W/repo" hello --title "$branch" --worktree main --branch "$branch" \
+    --provider "$agent" --model "$model" --wait --json </dev/null 2>/dev/null | head -1 >"$W/full"
+  T1=$(jq -r .threadId "$W/full")
+  check "$agent explains a failed first start" "$(jq -r .error "$W/full")" "$full"
+  "$C" stop "$T4"
+  check "$agent retries the same chat" "$(say "$T1" "CODEWORD-$agent$X")" "CODEWORD-$agent$X"
+  "$C" stop "$T1"
+  "$C" start "$T4" >/dev/null
+  check "$agent explains a failed restart" "$(say "$T1" "where were we?")" "$full"
+  "$C" stop "$T4"
+  check "$agent retries with history" "$(say "$T1" "and now?")" "CODEWORD-$agent$X"
+  "$C" rm "$T1"
+  "$C" start "$T4" >/dev/null
+done
 [ $fail = 0 ] && echo "All passed" || echo "Some failed"; exit $fail

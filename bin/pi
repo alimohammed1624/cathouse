@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
 import sqlite3
@@ -32,7 +33,23 @@ if thread:
                 args[index] = os.environ["T3_PI_MCP_EXTENSION_PATH"] = shutil.copy(arg, tmp)
             elif arg.startswith(("/tmp/t3-pi-suggestion-", "/tmp/t3-pi-compaction-")):
                 args[index] = tmp if Path(arg).is_dir() else shutil.copy(arg, tmp)
-        sys.exit(subprocess.call([here / "cathouse", "exec", thread, os.getcwd(), "/usr/local/bin/pi", *args]))
+        cmd = [here / "cathouse", "exec", thread, os.getcwd(), "/usr/local/bin/pi", *args]
+        with subprocess.Popen(cmd, stderr=subprocess.PIPE) as proc:
+            reason = None
+            for line in proc.stderr:
+                sys.stderr.buffer.write(line)
+                sys.stderr.buffer.flush()
+                if line.startswith(b"cathouse: "):
+                    reason = line.decode(errors="replace").strip()
+            proc.wait()
+            # T3 can retry with new_session on this pipe or a replacement process.
+            while proc.returncode and reason and select.select([sys.stdin], [], [], 1)[0]:
+                req = json.loads(sys.stdin.buffer.readline() or b"{}")
+                if req.get("type") not in ("get_state", "new_session") or "id" not in req:
+                    break
+                print(json.dumps(dict(type="response", id=req["id"], command=req["type"],
+                                      success=False, error=reason.removesuffix("."))), flush=True)
+            sys.exit(proc.returncode)
 
 cmd = [here / "agent", "pi"]
 if args == ["--version"] or args[:2] == ["auth", "check"]:

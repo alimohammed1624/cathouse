@@ -1,4 +1,32 @@
 #!/bin/bash
 # Set as T3 Code's Claude binary path. Chats run in their container; version and login checks run here.
 [ -n "${T3CODE_THREAD_ID:-}" ] || exec "${CATHOUSE_REAL_CLAUDE:-$HOME/.local/bin/claude}" "$@"
-exec "$(dirname "$(readlink -f "$0")")/cathouse" exec "$T3CODE_THREAD_ID" "$PWD" /usr/local/bin/claude "$@"
+
+# T3 resumes even a first turn that never reached Claude. Only retry that ID as new.
+fresh= args=("$@")
+for i in "${!args[@]}"; do
+  [[ ${args[i]} =~ ^--(session-id|resume)=([0-9a-f-]{36})$ ]] || continue
+  marker=${XDG_RUNTIME_DIR:-/run/user/$UID}/cathouse/new-${BASH_REMATCH[2]}
+  if [ -f "$marker" ]; then args[i]=--session-id=${BASH_REMATCH[2]}; rm -f "$marker"; fi
+  if [[ ${args[i]} = --session-id=* ]]; then fresh=$marker; fi
+  break
+done
+
+# If cathouse failed before Claude ran, the SDK's initialize request is still on stdin.
+exec 3>&1
+reason=$("$(dirname "$(readlink -f "$0")")/cathouse" exec "$T3CODE_THREAD_ID" "$PWD" /usr/local/bin/claude "${args[@]}" \
+  2>&1 1>&3 | tee >(grep '^cathouse: ' | tail -1) >&2; exit "${PIPESTATUS[0]}")
+status=$?
+if [ "$status" != 0 ] && [ -n "$reason" ] && IFS= read -r -t 2 line &&
+    jq -e '.type == "control_request" and .request.subtype == "initialize"' <<<"$line" >/dev/null; then
+  [ -z "$fresh" ] || touch "$fresh"
+  while :; do
+    jq -c '{type:"control_response",response:{subtype:"success",request_id:.request_id,response:{errors:{}}}}' <<<"$line"
+    IFS= read -r -t 5 line || break
+    if jq -e '.type == "user"' <<<"$line" >/dev/null; then
+      jq -cn --arg reason "$reason" '{type:"result",subtype:"error_during_execution",is_error:true,errors:[$reason]}'
+      break
+    fi
+  done
+fi
+exit "$status"
