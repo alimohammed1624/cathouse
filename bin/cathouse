@@ -38,6 +38,7 @@ BASE=${CATHOUSE_BASE:-$BASE}
 GRACE=${CATHOUSE_ARCHIVE_GRACE:-60}   # seconds; archiving a chat can be undone
 IDLE=${CATHOUSE_IDLE:-1800}           # seconds without activity before a container is stopped
 MAX=${CATHOUSE_MAX_RUNNING:-3}        # containers running at once
+MAC=; [ ! -e /etc/cathouse-mac ] || MAC=/Users/$(id -un)   # the Mac's own home folder, when this runs in its Docker container
 RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cathouse
 umask 077; mkdir -p "$RUN"
 # With pipefail, `| grep -q` can fail on a match, by closing the pipe on a command that is still writing.
@@ -45,18 +46,18 @@ umask 077; mkdir -p "$RUN"
 # Bash ignores `set -e` inside functions called from a condition, so failures are passed up explicitly.
 die() { echo "cathouse: $*" >&2; return 1; }
 name_of() { [[ $1 =~ ^cathouse-[0-9a-f]{12}$ ]] && printf %s "$1" || printf 'cathouse-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
-q() { # incus, quietly; tries again if something else, such as cathouse-ports, changed the same container just then
+q() { # incus, quietly; waits its turn if something else, such as cathouse-ports, is changing the same container
   local err
-  for _ in 1 2 3 4 5 6; do
+  for _ in {1..40}; do
     err=$(incus "$@" </dev/null 2>&1 >/dev/null) && return
-    [[ $err == *"ETag doesn't match"* ]] || break
-    sleep 0.2
+    [[ $err == *"ETag doesn't match"* || $err == *"is busy running"* ]] || break
+    sleep 0.25
   done
   echo "$err" >&2; return 1
 }
 halt() { # container; asks nicely first
   [ "$(status_of "$1")" != STOPPED ] || return 0
-  q stop "$1" --timeout 15 2>/dev/null || q stop -f "$1"
+  q stop "$1" --timeout 15 2>/dev/null || q stop -f "$1" || [ "$(status_of "$1")" = STOPPED ]
 }
 devices_of() { incus list "^$1\$" -f json </dev/null | jq -r '.[].devices | keys[]'; }   # `config device list` draws a table since Incus 7
 status_of() { incus list "^$1\$" -c s -f csv </dev/null; }
@@ -131,6 +132,32 @@ sync_mounts() { # container cwd; re-attaches folders if any moved, or was delete
   q config set "$n" user.cathouse.mounts="$want" user.cathouse.cwd="$2" ${profile:+user.cathouse.profile="$profile"}
 }
 
+# Git forgets worktrees it can't see, so `git worktree prune` in one session would unregister the others. Shows it their .git files.
+sync_peers() { # container cwd
+  local n=$1 root repo tree dev want="" have shift
+  root=$(git -C "$2" rev-parse --show-toplevel 2>/dev/null) || root=$2
+  have=$(devices_of "$n" | grep '^peer') || true
+  while IFS= read -r tree; do
+    case $tree/ in "$root"/*) continue ;; "$T3_HOME"/worktrees/*) case $root/ in "$T3_HOME"/worktrees/*) continue ;; esac ;; esac
+    [ -f "$tree/.git" ] || continue
+    dev=peer$(printf %s "$tree" | sha256sum | cut -c1-12); want+=" $dev"
+    [[ $'\n'$have$'\n' != *$'\n'$dev$'\n'* ]] || continue
+    [[ $(stat -f -c %T "$tree") == fuse* ]] && shift=false || shift=true
+    q config device add "$n" "$dev" disk source="$tree/.git" path="$tree/.git" readonly=true required=false shift="$shift" || return 1
+  done < <(find "$root" -maxdepth 3 -name .git 2>/dev/null | while IFS= read -r repo; do git -C "${repo%/.git}" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | sed 1d; done | sort -u)
+  for dev in $have; do [[ " $want " == *" $dev "* ]] || q config device remove "$n" "$dev" || return 1; done
+}
+
+# Agents commit as you. This is Git's lowest priority, so a repository's own settings still win.
+identify() { # container cwd
+  local n=$1 name email
+  name=$(${MAC:+env GIT_CONFIG_GLOBAL="$MAC/.gitconfig"} git -C "$2" config user.name) || true
+  email=$(${MAC:+env GIT_CONFIG_GLOBAL="$MAC/.gitconfig"} git -C "$2" config user.email) || true
+  [ "$(incus config get "$n" user.cathouse.git </dev/null)" != "$name <$email>" ] || return 0
+  incus exec "$n" -- sh -c '[ -z "$1" ] || git config --system user.name "$1"; [ -z "$2" ] || git config --system user.email "$2"' sh "$name" "$email" </dev/null &&
+    q config set "$n" user.cathouse.git="$name <$email>"
+}
+
 # A gateway at localhost is this computer's, not the container's, so its port is passed through.
 sync_gateways() { # container
   local n=$1 want="" url port host=127.0.0.1 dev
@@ -149,9 +176,11 @@ sync_gateways() { # container
   q config set "$n" user.cathouse.gateways="$want"
 }
 
-create() { # container thread-id cwd
+copy_base() { # container thread-id cwd
   q copy "$BASE" "$1" -c user.cathouse.thread="$2" -c user.cathouse.cwd="$3" ${CATHOUSE_EXTRA:+-c user.cathouse.extra=true} -c boot.autostart=false -c limits.cpu="${CATHOUSE_CPU:-2}" \
-    -c limits.memory="${CATHOUSE_MEM:-2GiB}" || return 1
+    -c limits.memory="${CATHOUSE_MEM:-2GiB}"
+}
+equip() { # container
   q config device override "$1" root size="${CATHOUSE_DISK:-10GiB}" || return 1
   [ ! -e "$DB" ] || q config device add "$1" t3 proxy bind=instance listen="tcp:127.0.0.1:$T3_PORT" connect="tcp:127.0.0.1:$T3_PORT"
 }
@@ -207,16 +236,18 @@ start() { # thread-id cwd
     exec 9>"$RUN/$n.lock"; flock 9
     mkdir -p "$RUN/$n" && touch "$RUN/$n/used" || exit 1
     old=${n/cathouse-/cathouse-old-}
-    if [ -z "$(status_of "$n")" ] && [ -z "${refreshing:-}" ] && [ -n "$(status_of "$old")" ]; then q rename "$old" "$n" || exit 1; fi
-    if [ -z "$(status_of "$n")" ]; then
-      create "$n" "$1" "$cwd" && sync_mounts "$n" "$cwd" && sync_gateways "$n" || { q delete -f "$n" 2>/dev/null; exit 1; }
+    exists=$(status_of "$n") || { die "couldn't look this session up in Incus. Try again."; exit 1; }
+    if [ -z "$exists" ] && [ -z "${refreshing:-}" ] && [ -n "$(status_of "$old")" ]; then q rename "$old" "$n" || exit 1; exists=yes; fi
+    if [ -z "$exists" ]; then
+      copy_base "$n" "$1" "$cwd" || exit 1
+      equip "$n" && sync_mounts "$n" "$cwd" && sync_peers "$n" "$cwd" && sync_gateways "$n" || { q delete -f "$n" 2>/dev/null; exit 1; }
     else
       # Claude and Codex get different folders from Pi and OpenCode, so they can't use one container at the same time.
       was=$(incus config get "$n" user.cathouse.profile </dev/null)
       if [ -n "${profile:-}" ] && [ "${was:-plan}" != "$profile" ] && pgrep -u "$(id -u)" -f "^incus exec $n " >/dev/null; then
         die "another agent is still running in this session. Wait for it to finish, or give each agent its own Git worktree."; exit 1
       fi
-      sync_mounts "$n" "$cwd" && sync_gateways "$n" || exit 1
+      sync_mounts "$n" "$cwd" && sync_peers "$n" "$cwd" && sync_gateways "$n" || exit 1
     fi
     if [ -n "${OPENCODE_PASSWORD:-}" ] && [ "${profile:-}" = api ] && ! devices_of "$n" | grep -x ocapi >/dev/null; then
       q config device add "$n" ocapi proxy listen="unix:$RUN/$n.sock" connect=tcp:127.0.0.1:49491 uid="$(id -u)" mode=0600 || exit 1
@@ -227,6 +258,7 @@ start() { # thread-id cwd
       q start "$n" 2>/dev/null || { sleep 3; q start "$n"; } || { q stop -f "$n" 2>/dev/null; exit 1; }   # Incus may still be starting after a reboot
       networked "$n" || exit 1
     fi
+    identify "$n" "$cwd" || true
   ) || return 1
   echo "$n"
 }
@@ -270,7 +302,7 @@ clean() {
       elif [ "$(status_of "$n")" = RUNNING ]; then
         # T3 Code can recreate a worktree while its agent is still running.
         cwd=$(incus config get "$n" user.cathouse.cwd </dev/null)
-        [ ! -d "$cwd" ] || sync_mounts "$n" "$cwd"
+        [ ! -d "$cwd" ] || { sync_mounts "$n" "$cwd" && sync_peers "$n" "$cwd"; }
       fi
     ) || true
   done < <(incus list '^cathouse-[0-9a-f]{12}$' -c n,user.cathouse.thread -f csv </dev/null)
@@ -283,7 +315,7 @@ folder_of() { # session -> the project folder it was started with
 }
 run_on() { # folder [cmd...]; a folder always gets the same container, so its own checkout is safe to use
   local cwd; cwd=$(folder "$1") || return 1; shift
-  case $cwd/ in /tmp/*|/run/*|/dev/*) die "folders in ${cwd%"${cwd#/*/}"} can't be shared, because each container has its own. Use one elsewhere."; return 1 ;; esac
+  case $cwd/ in /tmp/*|/run/*|/dev/*) cwd=${cwd#/}; die "folders in /${cwd%%/*} can't be shared, because each container has its own. Use one elsewhere."; return 1 ;; esac
   export CATHOUSE_ALLOW_SHARED=1 CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$T3_HOME/claude}" CODEX_HOME="$T3_HOME/codex"
   [ $# -gt 0 ] || set -- /bin/bash
   if [ "$1" = codex ] && [ -n "${CATHOUSE_CODEX_URL:-}" ]; then
@@ -317,16 +349,23 @@ lineup() {
   } | column -t -s '|'
 }
 thread_of() { incus config get "$(name_of "$1")" user.cathouse.thread </dev/null; }
-folder() { [ -d "$1" ] && realpath -e "$1" || die "there's no folder at $1"; }
+folder() { # path -> its full path, if it can be shared
+  local path home
+  [ -d "$1" ] && path=$(realpath -e "$1") || { die "there's no folder at $1"; return 1; }
+  for home in "$HOME" $MAC; do
+    case $home/ in "${path%/}"/*) die "that would share your whole home folder, with everything in it. Choose a project folder inside it."; return 1 ;; esac
+  done
+  echo "$path"
+}
 session() { # what someone typed -> container name, if there is one
   local n
   [ -n "$1" ] || { die "which session? Give its project folder, or its name from:  cathouse lineup"; return 1; }
   case $1 in cathouse-*) n=$(name_of "$1") ;; *) [ -d "$1" ] && n=$(name_of "folder:$(realpath -e "$1")") || n=$(name_of "$1") ;; esac
   [ -z "$(status_of "$n")" ] || { echo "$n"; return; }
-  incus query /1.0 </dev/null >/dev/null 2>&1 || { die "can't reach Incus. Restarting this computer usually fixes that."; return 1; }
   die "there's no session for $1. See them with:  cathouse lineup"
 }
 
+case ${1:-} in name|"") ;; *) incus query /1.0 </dev/null >/dev/null 2>&1 || { die "can't reach Incus. Run the installer again to repair it, or try:  sudo systemctl start incus"; exit 1; } ;; esac
 case ${1:-} in
   run|entertain) shift; [ $# -gt 0 ] || { die "which folder?"; exit 2; }; run_on "$@" ;;
   ls|lineup) lineup ;;

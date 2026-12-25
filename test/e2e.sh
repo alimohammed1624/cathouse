@@ -74,6 +74,7 @@ python3 -I "$(dirname "$0")/mock_model.py" 127.0.0.1 4655 >/dev/null 2>&1 & gw=$
 cp "$HOME/.config/cathouse/env" "$W/env"; sed -i 's#^ANTHROPIC_BASE_URL=.*#ANTHROPIC_BASE_URL=http://localhost:4655#' "$W/env"
 [ -e /etc/cathouse-mac ] || # there, localhost is the Mac, which this can't reach to start one
 check "reaches a gateway at localhost" "$(CATHOUSE_ENV=$W/env $C run "$W/plain" claude -p 'RUN: echo "via-localhost"' --dangerously-skip-permissions </dev/null 2>&1)" "via-localhost"
+check "a gateway isn't listed as a dev server" "[$(sleep 4; journalctl --user -u cathouse-ports -o cat --no-pager --since -30s | grep -c 'port 4655')]" "[0]"
 kill $gw
 if [ -x "$HOME/.local/share/cathouse/bin/pi-real" ]; then
   $C run "$W/plain" claude --version </dev/null >/dev/null; $C run "$W/plain" sleep 8 </dev/null & sleep 3
@@ -82,6 +83,25 @@ fi
 check "commands take a project folder" "$(cd "$W/plain" && $C overnight . && incus config get "$($C name "folder:$W/plain")" user.cathouse.keep </dev/null; $C overnight "$W/plain" off)" "true"
 check "a missing session is explained" "$($C lightsout "$W" 2>&1; echo "exit=$?")" "there's no session for"
 check "a missing folder is explained" "$($C entertain "$W/nowhere" true 2>&1)" "there's no folder at"
+
+git -C "$W/repo" worktree add -q "$W/side-a" -b "sa$X"; git -C "$W/repo" worktree add -q "$W/side-b" -b "sb$X"
+$C run "$W/side-a" git worktree prune --expire now </dev/null 2>&1
+check "pruning in a terminal session leaves other worktrees alone" "$(git -C "$W/side-b" status -sb 2>&1; git -C "$W/repo" worktree list | grep -c side-)" "## sb$X
+2"
+check "and it can't change them" "$($C run "$W/side-a" sh -c "echo x >>$W/side-b/.git" </dev/null 2>&1)" "Read-only"
+$C run "$W/side-b" git worktree list </dev/null >/dev/null; "$C" rm "$W/side-b"; git -C "$W/repo" worktree remove --force "$W/side-b"
+check "and still works once one is removed" "$($C lightsout "$W/side-a"; $C run "$W/side-a" echo up </dev/null 2>&1)" "up"
+"$C" rm "$W/side-a"
+export GIT_CONFIG_GLOBAL=$W/gitconfig; git config --global user.name "Some One"; git config --global user.email one@example.invalid
+check "agents commit as you" "$($C run "$W/plain" sh -c 'git init -q; git commit -q --allow-empty -m x; git log -1 --format="%an <%ae>"' </dev/null 2>&1)" "Some One <one@example.invalid>"
+git -C "$W/plain" config user.name Local
+check "but a repository's own name wins" "$($C run "$W/plain" sh -c 'git commit -q --allow-empty -m y; git log -1 --format=%an' </dev/null 2>&1)" "Local"
+unset GIT_CONFIG_GLOBAL; rm -rf "$W/plain/.git"
+check "won't share the whole home folder" "$($C run "$HOME" true </dev/null 2>&1)" "whole home folder"
+mkdir "$W/bin"; printf '#!/bin/sh\ncase "$*" in "list ^cathouse"*"-c s -f csv") echo no >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/bin/incus"; chmod +x "$W/bin/incus"
+$C run "$W/plain" sudo touch /opt/precious </dev/null
+check "a failed lookup is an error" "$(PATH=$W/bin:$PATH $C run "$W/plain" true </dev/null 2>&1)" "couldn't look this session up"
+check "and deletes nothing" "$($C run "$W/plain" ls /opt/precious </dev/null 2>&1)" "/opt/precious"
 
 # A fresh container only replaces the old one once it runs, and keeps its settings.
 mkdir "$W/keeper"; k=$($C name "folder:$W/keeper"); $C run "$W/keeper" sudo touch /opt/mine </dev/null; "$C" overnight "$k"

@@ -208,4 +208,8 @@ systemctl --user daemon-reload
 systemctl --user enable -q cathouse-ui.service
 systemctl --user restart cathouse-ui.service
 systemctl --user enable -q --now cathouse-clean.timer
-[ -z "$T3" ] || systemctl --user enable -q --now cathouse.service cathouse-ports.service
+if [ -n "$T3" ]; then
+  systemctl --user enable -q --now cathouse.service
+  systemctl --user enable -q cathouse-ports.service
+  systemctl --user restart cathouse-ports.service   # so an upgrade takes effect
+fi

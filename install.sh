@@ -42,7 +42,11 @@ if [ -n "$packages" ]; then
   log=$(mktemp)
   if command -v pacman >/dev/null; then
     # Never refreshes the package list alone: on Arch, that leads to a half-updated system.
-    pacman -S --noconfirm --needed $packages </dev/null >"$log" 2>&1 || {
+    n=0
+    until pacman -S --noconfirm --needed $packages </dev/null >"$log" 2>&1; do   # keeps what it already downloaded
+      n=$((n + 1)); [ $n -lt 4 ] || break; sleep 3
+    done
+    [ $n -lt 4 ] || {
       tail -n 20 "$log" >&2; echo "cathouse: if packages could not be found or downloaded, update first with  sudo pacman -Syu" >&2; exit 1; }
   else
     { apt-get -o Acquire::Retries=5 update -qq && apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends $packages; } </dev/null >"$log" 2>&1 || { tail -n 20 "$log" >&2; exit 1; }
@@ -52,7 +56,8 @@ fi
 for f in /etc/subuid /etc/subgid; do
   grep -qs "^root:" "$f" || { echo "root:1000000:1000000000" >>"$f"; systemctl stop incus.service incus.socket 2>/dev/null || true; }
 done
-systemctl start incus.socket incus.service
+systemctl enable -q --now incus.socket   # Arch leaves it off, so nothing would work after a restart
+systemctl start incus.service
 if [ -z "$(incus storage list -f csv </dev/null 2>/dev/null)" ]; then
   incus admin init --preseed <<P
 storage_pools:
@@ -182,8 +187,12 @@ pi_node() {
   PATH="$dir/bin:$PATH"; export PATH
 }
 
-# An older install may lack the raised limits. Only asks for sudo if someone is there to answer.
-raise_limits() { [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ] && { [ "${CATHOUSE_YES:-0}" != 1 ] && has_tty || sudo -n true 2>/dev/null; }; }
+# An older install may lack the raised limits, or not start Incus with the computer. Only asks for sudo if someone is there to answer.
+needs_repair() {
+  [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ] || [ ! -e /etc/sysctl.d/60-cathouse.conf ] ||
+    ! { systemctl is-enabled -q incus.socket || systemctl is-enabled -q incus.service; } || return 1
+  [ "${CATHOUSE_YES:-0}" != 1 ] && has_tty || sudo -n true 2>/dev/null
+}
 
 # Inside the Mac's container: Linux versions of the agents the Mac has.
 linux_agents() {
@@ -240,11 +249,11 @@ main() {
   done
   if [ -n "${CATHOUSE_ON_MAC:-}" ]; then
     incus storage list -f csv </dev/null 2>/dev/null | grep -q . || sudo sh -c "$prepare_system" cathouse "$(id -un)" "$CATHOUSE_POOL" ""
-  elif [ -n "$packages" ] || ! incus storage list -f csv </dev/null 2>/dev/null | grep -q . || raise_limits; then
+  elif [ -n "$packages" ] || ! incus storage list -f csv </dev/null 2>/dev/null | grep -q . || needs_repair; then
     [ -d "/lib/modules/$(uname -r)" ] || die "this computer's kernel was updated since it started. Restart it, then run this again."
     say "cathouse needs to change a few things on this computer, using sudo:"
     [ -z "$packages" ] || echo "  - install packages: $packages"
-    echo "  - set up Incus if it isn't already, with up to ${CATHOUSE_POOL:-15GiB} of disk for containers"
+    echo "  - start Incus with this computer, and set it up if it isn't already, with up to ${CATHOUSE_POOL:-15GiB} of disk for containers"
     echo "  - add you to the incus-admin group, which is equivalent to root access"
     echo "  - raise a few Linux limits, so many containers can run at once"
     echo "  - keep your services running after you log out"

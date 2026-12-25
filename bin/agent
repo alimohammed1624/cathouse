@@ -38,6 +38,7 @@ def gateways():
                 ids = [m["id"] for m in json.load(response)["data"] if m.get("id")]
         except (OSError, ValueError, KeyError, TypeError):
             ids = []
+            print(f"cathouse: couldn't get a list of models from the gateway in {address}", file=sys.stderr)
         # Some gateways serve both APIs from the same catalog.
         if env.get("ANTHROPIC_AUTH_TOKEN") and env.get("CATHOUSE_CODEX_KEY"):
             ids = [i for i in ids if ("claude" in i.lower()) == (provider == "anthropic")]
@@ -92,11 +93,17 @@ for field in ("DATA", "CONFIG", "CACHE"):
 env["XDG_STATE_HOME"] = str(root / "state" / ("inventory" if local else os.uname().nodename))
 if args != ["--version"]:
     config = json.loads(env.get("OPENCODE_CONFIG_CONTENT") or "{}")
+    remembered = Path(env["XDG_STATE_HOME"], "opencode/model.json")
+    chosen = (remembered.is_file() and json.loads(remembered.read_text() or "{}").get("recent")
+              or any('"model"' in f.read_text() for f in (root / "config/opencode").glob("*.json*")))
     for provider, url, token, ids in gateways():
         config.setdefault("providers", {}).setdefault("cathouse-" + provider, dict(
             name="cathouse " + provider, package="@ai-sdk/" + provider, env=[token],
             settings=dict(baseURL=url), models={i: dict(name=i, capabilities=dict(input=["text", "image"])) for i in ids},
             headers={"Authorization": "Bearer {env:" + token + "}"}))
+        # With nothing chosen or used before, it would start on a free model hosted by someone else.
+        if not chosen:
+            config.setdefault("model", f"cathouse-{provider}/" + max(ids, key=lambda i: ("sonnet" in i, "claude" in i, i)))
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
     # A shared background service registration would point at another room's loopback.
     if args[:1] != ["serve"] and "--standalone" not in args:

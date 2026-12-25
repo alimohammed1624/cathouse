@@ -23,15 +23,27 @@ if [ "${CATHOUSE_YES:-0}" != 1 ]; then
   ! ask "Also delete agent history, sign-ins and T3 Code chats?" || history=1
 fi
 
+# Chats' working copies and anything cloned in T3 Code are projects too, so only what's listed here is ever deleted.
+HISTORY="caches claude codex opencode pi usage-host-id userdata"
 if [ -n "$mac" ]; then
   docker rm -f cathouse >/dev/null 2>&1 || true
-  # The saved keys go even when the history stays.
-  docker run --rm -v cathouse-home:/kept cathouse rm -rf /kept/.config/cathouse >/dev/null 2>&1 || true
   docker volume rm cathouse-incus >/dev/null 2>&1 || true
-  [ "$history" != 1 ] || docker volume rm cathouse-home >/dev/null 2>&1 || true
+  docker run --rm -e HISTORY="$HISTORY" -e ALL="$history" -v cathouse-home:/home/kept -w /home/kept cathouse sh -c '
+    rm -rf .config/cathouse   # the saved keys go even when the history stays
+    [ "$ALL" = 1 ] || exit 0
+    for d in $HISTORY; do rm -rf ".t3-cathouse/$d"; done
+    rm -rf .local .cache .npm .t3 .claude .claude.json .codex .pi .opencode .bash* .profile .sudo_as_admin_successful
+    find .config .t3-cathouse -depth -type d -empty -delete 2>/dev/null
+    ls -A >/home/kept/.left; [ "$(cat .left)" = .left ] || { rm .left; exit 9; }' >/dev/null 2>&1 && code=0 || code=$?
+  if [ "$history" = 1 ] && [ "$code" = 0 ]; then
+    docker volume rm cathouse-home >/dev/null 2>&1 || true
+  elif [ "$history" = 1 ]; then
+    say "kept the Docker volume cathouse-home, because it still holds projects or chats' working copies."
+  else
+    say "agent history, sign-ins and chats' working copies stay in the Docker volume cathouse-home."
+  fi
   docker rmi cathouse >/dev/null 2>&1 || true
   rm -f "$HOME/.local/bin/cathouse"
-  [ "$history" = 1 ] || say "agent history and sign-ins stay in the Docker volume cathouse-home. To delete them:  docker volume rm cathouse-home"
   say "gone. Docker itself was left alone."
   exit
 fi
@@ -47,10 +59,18 @@ if command -v incus >/dev/null 2>&1; then
 fi
 rm -rf "$HOME/.local/share/cathouse" "$HOME/.config/cathouse" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cathouse"
 rm -f "$HOME/.local/bin/cathouse"
-if [ "$history" = 1 ]; then rm -rf "$T3_HOME"; else say "agent history, sign-ins and chats stay in $T3_HOME."; fi
+if [ "$history" = 1 ]; then
+  for d in $HISTORY; do rm -rf "${T3_HOME:?}/$d"; done
+  find "$T3_HOME" -depth -type d -empty -delete 2>/dev/null || true
+  [ ! -d "$T3_HOME" ] || say "kept $T3_HOME, because it still holds chats' working copies."
+else
+  say "agent history, sign-ins and chats stay in $T3_HOME."
+fi
 if [ -e /etc/sysctl.d/60-cathouse.conf ] || [ -e /etc/systemd/system/cathouse-network.service ]; then
   say "removing its system settings, using sudo..."
   sudo sh -c 'systemctl disable -q --now cathouse-network.service 2>/dev/null; rm -f /etc/systemd/system/cathouse-network.service /etc/sysctl.d/60-cathouse.conf; systemctl daemon-reload'
 fi
 command -v pacman >/dev/null 2>&1 && remove="pacman -Rns incus" || remove="apt purge incus-base incus-client"
 say "gone. Incus was left alone, as other things may use it. If nothing does:  sudo $remove"
+echo "  You're still in the incus-admin group, which is equivalent to root access. To leave it:  sudo gpasswd -d $(id -un) incus-admin"
+echo "  Your services still keep running after you log out. To change that:  loginctl disable-linger"

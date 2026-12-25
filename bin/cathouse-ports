@@ -18,10 +18,11 @@ def incus(*args):
     return subprocess.run(["incus", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
 
 def containers():
-    """Running chats' containers, as name -> (thread id, process id, devices)."""
+    """Running chats' containers, as name -> (thread id, process id, devices, gateway ports)."""
     r = incus("query", "/1.0/instances?recursion=2")
     if r.returncode: raise RuntimeError(r.stderr.strip())
-    return {i["name"]: (i["config"].get("user.cathouse.thread", ""), i["state"]["pid"], i["devices"])
+    return {i["name"]: (i["config"].get("user.cathouse.thread", ""), i["state"]["pid"], i["devices"],
+                        {int(p) for p in i["config"].get("user.cathouse.gateways", "").split()})
             for i in json.loads(r.stdout) if NAME.fullmatch(i["name"]) and i["status"] == "Running"}
 
 def listeners(pid):
@@ -73,8 +74,8 @@ def watch():
     while True:
         try:
             wanted = {}
-            for name, (thread, pid, devices) in containers().items():
-                ports = listeners(pid); wanted.update({(name, port): (thread, address) for port, address in ports.items()})
+            for name, (thread, pid, devices, gateways) in containers().items():
+                ports = {p: a for p, a in listeners(pid).items() if p not in gateways}; wanted.update({(name, port): (thread, address) for port, address in ports.items()})
                 for device in devices:   # left over from an earlier run
                     if re.fullmatch(r"port\d+", device) and (name, int(device[4:])) not in running: incus("config", "device", "remove", name, device)
             for key in [k for k, p in running.items() if k not in wanted or p.poll() is not None]:

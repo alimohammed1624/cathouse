@@ -127,8 +127,8 @@ sh install.sh
 curl -fsSL https://raw.githubusercontent.com/alimohammed1624/cathouse/main/uninstall.sh | sh
 ```
 
-It asks first, then removes the services, every container and the keys you saved. Your project folders
-stay, and it asks whether to delete agent history too. Docker and Incus are left alone.
+It asks first, then removes the services, every container and the keys you saved. It also asks whether to
+delete agent history. Your projects and chats' working copies always stay, and so do Docker and Incus.
 
 </details>
 
@@ -167,7 +167,8 @@ running command, a preview in use or an `overnight` keeps one going.
 - **Limited capacity.** Each container gets up to 2 CPUs, 2 GB of memory and 10 GB of disk. When the
   house is full, the longest-idle one is stopped to make room. Change this with
   `cathouse frontdesk`.
-- **Push from outside.** Your GitHub login isn't passed into containers.
+- **Push from outside.** Agents commit with your Git name and email, but your GitHub login isn't passed into
+  containers.
 - **Thin walls.** This keeps agents out of each other's way, but it is **not a security boundary**.
   Every container can read your model key, the project's Git data and the shared agent history. Use a
   key you can revoke.
@@ -209,7 +210,8 @@ chat gets its own container automatically, and they all show up as a single mach
 3. Press **Ctrl+K**, choose **Add project → Git URL** and paste a repo's address.
 4. Say something. The chat gets its own Git worktree and container, and starts working.
 
-Archive a chat and its container goes, but the chat stays. Delete it and its history goes too.
+Archive or delete a chat and its container goes. A deleted chat disappears from T3 Code, but the agent's own
+transcript stays in `~/.t3-cathouse` with the others.
 
 <details>
 <summary><strong>Good to know</strong></summary>
@@ -222,7 +224,7 @@ Archive a chat and its container goes, but the chat stays. Delete it and its his
   checkout is refused.
 - Use the providers the installer sets up. Ones you add yourself can bypass cathouse.
 - Push from the app's Git menu. The file viewer, Git actions and browser run outside the containers.
-- Codex chats don't get automatic titles.
+- Codex chats don't get automatic titles or branch names.
 - Cleanup reads T3 Code's internal database, and the wrappers rely on how T3 Code talks to each
   agent. An update could break them. OpenCode 1.x uses a different protocol and isn't supported.
 - cathouse is unofficial and not affiliated with T3 Code. Report cathouse problems here, not upstream.
@@ -258,7 +260,7 @@ On a Mac, all of this runs in one Docker container, because the containers need 
 image and the `cathouse` command that passes everything through.
 
 Containers are copy-on-write copies of one base container, so a new one takes seconds and starts out
-using little disk. Other chats' worktrees are visible but read-only, because `git worktree prune`
+using little disk. A project's other worktrees are visible but read-only, because `git worktree prune`
 would otherwise unregister them.
 
 If a container can't start, the session fails with an error. It never falls back to running on
