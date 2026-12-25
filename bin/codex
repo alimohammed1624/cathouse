@@ -118,8 +118,8 @@ async def launch(room=None, cwd=None):
 
 
 async def guest(room, cwd, tid):
-    if not os.getenv("CATHOUSE_CODEX_KEY") or not os.getenv("CATHOUSE_CODEX_URL"):
-        raise RuntimeError("Set CATHOUSE_CODEX_URL and CATHOUSE_CODEX_KEY in cathouse's env file")
+    if os.getenv("CATHOUSE_CODEX_URL") and not os.getenv("CATHOUSE_CODEX_KEY"):
+        raise RuntimeError("CATHOUSE_CODEX_URL is set in cathouse's env file, but CATHOUSE_CODEX_KEY isn't")
     if room not in rooms and not cwd and tid:
         history = await local.request("thread/read", dict(threadId=tid, includeTurns=False))
         cwd = history["result"]["thread"]["cwd"]
@@ -206,7 +206,9 @@ if ARGS in (["--version"], ["-V"], ["mcp", "list", "--json"]):
     os.execv(REAL, [REAL, *ARGS])
 if ARGS[:1] != ["app-server"]:
     sys.exit("cathouse: Codex chat commands require an app-server thread")
-url = json.dumps(os.getenv("CATHOUSE_CODEX_URL", "http://127.0.0.1:1"))
-ARGS += ["-c", 'model_provider="cathouse"', "-c",
-         'model_providers.cathouse={name="CLIProxyAPI",env_key="CATHOUSE_CODEX_KEY",wire_api="responses",base_url=' + url + '}']
+# Without an address, Codex uses its own login from the shared CODEX_HOME.
+if url := os.getenv("CATHOUSE_CODEX_URL"):
+    ARGS += ["-c", 'model_provider="cathouse"', "-c",
+             'model_providers.cathouse={name="cathouse",env_key="CATHOUSE_CODEX_KEY",wire_api="responses",base_url='
+             + json.dumps(url) + '}']
 asyncio.run(main())
