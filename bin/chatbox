@@ -1,0 +1,91 @@
+#!/bin/bash
+# chatbox: one Incus container per T3 Code chat.
+#   chatbox name <thread-id>           print the container name
+#   chatbox ensure <thread-id> <cwd>   create or start it, then print its name
+#   chatbox exec <thread-id> <cwd> <cmd...>  run a command in it, with this environment's agent settings
+#   chatbox stop|rm <thread-id>
+#   chatbox sweep                      remove archived and deleted chats' containers, stop idle ones
+set -euo pipefail
+BASE=${CHATBOX_BASE:-base/ready}
+T3_PORT=${CHATBOX_T3_PORT:-3780}
+T3_HOME=${CHATBOX_T3_HOME:-$HOME/.t3-chatbox}
+DB=${CHATBOX_DB:-$T3_HOME/userdata/statev2.sqlite}
+GRACE=${CHATBOX_ARCHIVE_GRACE:-60}   # seconds; archiving a chat can be undone
+IDLE=${CHATBOX_IDLE:-1800}           # seconds without activity before a container is stopped
+RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/chatbox
+umask 077; mkdir -p "$RUN"
+
+name_of() { printf 'chat-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
+q() { incus "$@" </dev/null >/dev/null; }
+share() { [ ! -d "$3" ] || q config device add "$1" "$2" disk source="$3" path="${4:-$3}" shift=true; }
+lock() { exec 9>"$RUN/$1.lock"; flock 9; }
+
+create() { # container thread-id cwd
+  local n=$1 cwd=$3 root git cfg
+  q copy "$BASE" "$n" -c user.t3.thread="$2" -c limits.cpu="${CHATBOX_CPU:-2}" -c limits.memory="${CHATBOX_MEM:-2GiB}"
+  root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || echo "$cwd")
+  share "$n" work "$root"
+  git=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+  case $git in ""|"$root"/*) ;; *) share "$n" git "$git" ;; esac
+  cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}; mkdir -p "$cfg"; share "$n" claude "$cfg"
+  share "$n" attach "$T3_HOME/userdata/attachments"
+  share "$n" env "$RUN/$n" /var/lib/chatbox
+  q config device add "$n" t3 proxy bind=instance listen="tcp:127.0.0.1:$T3_PORT" connect="tcp:127.0.0.1:$T3_PORT"
+}
+
+ensure() { # thread-id cwd
+  local n cwd; n=$(name_of "$1"); cwd=$(realpath "$2")
+  (
+    lock "$n"; mkdir -p "$RUN/$n"
+    if ! incus info "$n" </dev/null >/dev/null 2>&1; then
+      create "$n" "$1" "$cwd" || { q delete -f "$n" 2>/dev/null || true; exit 1; }
+    fi
+    [ "$(incus list "^$n\$" -c s -f csv </dev/null)" = RUNNING ] || q start "$n"
+  ) || return 1
+  echo "$n"
+}
+
+run_in() { # thread-id cwd cmd...
+  local n cwd=$2 f kv tty=-T; n=$(ensure "$1" "$2"); shift 2
+  # Settings go through a private file, because command-line arguments are visible to other users.
+  f=$(mktemp "$RUN/$n/env.XXXXXX")
+  while IFS= read -r -d '' kv; do
+    case $kv in
+      ANTHROPIC_*|CLAUDE_*|CLAUDECODE=*|T3CODE_THREAD_ID=*|MCP_*|DISABLE_*|ENABLE_*|MAX_*|LANG=*|TERM=*|COLORTERM=*)
+        printf 'export %s=%q\n' "${kv%%=*}" "${kv#*=}" >>"$f" ;;
+    esac
+  done < <(env -0)
+  [ ! -t 0 ] || tty=-t
+  exec incus exec "$n" "$tty" --cwd "$cwd" --env HOME="$HOME" --env USER="$(id -un)" --env SHELL=/bin/bash \
+    -- setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups /bin/bash -c '. "$1"; rm -f "$1"; shift; exec "$@"' chatbox "/var/lib/chatbox/${f##*/}" "$@"
+}
+
+sweep() {
+  local n state tid row archived deleted idle busy
+  sqlite3 -readonly "$DB" 'select count(*) from orchestration_v2_projection_threads' >/dev/null || { echo "chatbox: cannot read T3 Code's database, nothing changed" >&2; return 1; }
+  while IFS=, read -r n state tid; do
+    [ -n "$tid" ] || continue
+    row=$(sqlite3 -readonly -separator ' ' "$DB" "select
+        coalesce(cast(strftime('%s','now')-strftime('%s',archived_at) as int),-1), deleted_at is not null,
+        cast(strftime('%s','now')-strftime('%s',updated_at) as int),
+        exists(select 1 from orchestration_v2_projection_runs r where r.thread_id=t.thread_id and r.completed_at is null)
+      from orchestration_v2_projection_threads t where thread_id='${tid//\'/\'\'}'") || continue
+    if [ -z "$row" ]; then echo "$n: chat not found, left alone"; continue; fi
+    read -r archived deleted idle busy <<<"$row"
+    if [ "$deleted" = 1 ] || [ "$archived" -ge "$GRACE" ]; then
+      (lock "$n"; q delete -f "$n"; rm -rf "${RUN:?}/$n"); echo "$n: removed"
+    elif [ "$state" = RUNNING ] && [ "$busy" = 0 ] && [ "$idle" -ge "$IDLE" ]; then
+      (lock "$n"; q stop "$n"); echo "$n: stopped, idle for ${idle}s"
+    fi
+  done < <(incus list '^chat-' -c ns,user.t3.thread -f csv </dev/null)
+}
+
+case ${1:-} in
+  name) name_of "$2"; echo ;;
+  ensure) ensure "$2" "$3" ;;
+  exec) shift; run_in "$@" ;;
+  stop) q stop "$(name_of "$2")" ;;
+  rm) q delete -f "$(name_of "$2")" ;;
+  sweep) sweep ;;
+  *) sed -n '2,8s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+esac

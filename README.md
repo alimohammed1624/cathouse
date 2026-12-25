@@ -1,0 +1,74 @@
+# t3-chatbox
+
+Gives every [T3 Code](https://github.com/pingdotgg/t3code) chat its own container, while T3 Code still shows a single machine.
+
+- A new chat creates an [Incus](https://linuxcontainers.org/incus/) container. Archiving or deleting the chat removes it.
+- Each chat has its own ports, processes, packages, databases and Docker.
+- Chat history stays outside the containers, so you can restore an old chat and carry on in a fresh one.
+
+**Status: early prototype.** It has been tested in one Ubuntu 26.04 virtual machine with T3 Code 0.1.17, Incus 6.0.5, Claude Code 2.1.358 and a stand-in model server. It has not been used for real work yet.
+
+## How it works
+
+A second, unmodified T3 Code server runs next to your normal one. Two small wrappers send each chat's work into its container:
+
+| File | What it does |
+|---|---|
+| `bin/claude` | T3 Code runs this as its Claude binary. It starts the real one inside the chat's container. |
+| `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
+| `bin/chatbox` | Creates, starts, stops and removes containers. |
+| `install.sh` | Builds the base container and sets up the services. |
+
+Containers are copies of one base container on copy-on-write storage, so a new one is quick to create and starts out using little disk.
+
+## Install
+
+You need Ubuntu with Incus set up on a btrfs or zfs storage pool, plus `t3`, `claude`, `git`, `jq` and `sqlite3`. Your user must be in the `incus-admin` group, which is equivalent to root access.
+
+```sh
+./install.sh
+```
+
+Put your model address and key in `~/.config/t3-chatbox/env`, then restart and connect:
+
+```sh
+systemctl --user restart t3-chatbox
+t3 project add --base-dir ~/.t3-chatbox /path/to/repo
+t3 pair --base-dir ~/.t3-chatbox
+```
+
+To keep it running after you log out, run `sudo loginctl enable-linger $USER`.
+
+## What is kept
+
+| | Container stopped | Chat archived | Chat deleted |
+|---|---|---|---|
+| Chat history | Kept | Kept | Removed by T3 Code |
+| Packages, databases and files outside the project | Kept | **Lost** | **Lost** |
+
+Project files live in a Git worktree outside the container. T3 Code manages those, so push anything you care about.
+
+Containers stop after 30 minutes without chat activity and start again with the next message. Stopping one also stops any dev server running in it.
+
+## Limits
+
+- Only Claude is supported. T3 Code shares one Codex process between chats, so Codex needs a different approach.
+- Chats must use worktrees, which the installer makes the default. Chats set to use the current checkout share its files.
+- Dev servers run inside the container, so T3 Code's preview can't find them yet.
+- T3 Code's file viewer, Git actions and browser run outside the containers.
+- Cleanup reads T3 Code's internal database without changing it. A T3 Code update could break that.
+- This keeps chats out of each other's way. It is not a security boundary: every container can read the model key, the project's Git data and the shared Claude settings and history.
+
+## Remove
+
+This deletes the chats' containers and the services, but keeps chat history in `~/.t3-chatbox`:
+
+```sh
+systemctl --user disable --now t3-chatbox t3-chatbox-sweep.timer
+incus list '^chat-' -c n -f csv | xargs -r -n1 incus delete -f
+incus delete base
+```
+
+## License
+
+MIT
