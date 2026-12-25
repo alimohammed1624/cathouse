@@ -90,7 +90,8 @@ td:nth-child(4),th:nth-child(4){text-align:center}
 td:nth-child(3){font:13px var(--mono)}
 .project{display:flex;align-items:center;gap:12px}
 .project strong{display:block;font-size:16px;max-width:clamp(120px,14vw,205px);white-space:normal;overflow-wrap:anywhere}
-.where{display:block;font-size:13px;color:var(--muted);overflow-wrap:anywhere;max-width:clamp(120px,14vw,205px)}
+.project>div{min-width:0}
+.where{display:block;font-size:13px;color:var(--muted);white-space:normal;overflow-wrap:anywhere;max-width:clamp(120px,14vw,205px)}
 .project code{font-size:11px;color:var(--muted)}
 .fob{width:32px;height:46px;color:var(--brass)}
 .pill{display:inline-flex;align-items:center;gap:6px;color:var(--muted);background:var(--paper);font-size:12px;font-weight:600;border-radius:30px;padding:4px 10px}
@@ -137,7 +138,8 @@ h3{font-size:18px;letter-spacing:-.35px}
 .provider details{font-size:14px}.provider summary{cursor:pointer;color:var(--muted);padding:6px 0}.provider details[open]{display:grid;gap:12px}
 .signin{display:grid;gap:12px;padding:16px;border-radius:12px;background:var(--wash)}
 .signin .code{font:700 24px/1.3 var(--mono);letter-spacing:2px;user-select:all}
-.signing .save{display:none}
+.signing .save,.signing details{display:none}
+select:disabled{opacity:.6}
 .signin ol{margin:0;padding-left:20px;display:grid;gap:10px}
 .problem:empty{display:none}.problem{color:var(--accent);font-weight:600;font-size:14px}
 .which{display:grid;gap:2px;padding:10px 14px;margin-bottom:12px;border-radius:10px;background:var(--wash);overflow-wrap:anywhere}
@@ -191,10 +193,10 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
  h1{font-size:clamp(36px,9vw,52px);letter-spacing:-1.5px;line-height:1.4}
  .hero p{font-size:16px;max-width:none;margin-top:13px}
  table,tbody{display:block}thead{position:absolute;clip-path:inset(50%);height:1px;overflow:hidden}
- tr{display:grid;grid-template-columns:1fr auto;gap:12px 10px;align-items:center;border-top:1px solid var(--edge);padding:17px 16px}
+ tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px 10px;align-items:center;border-top:1px solid var(--edge);padding:17px 16px}
  td,tr+tr td,td:first-child,td:last-child{border:0;padding:0;display:block}
- .project strong,.where{max-width:45vw}.project{gap:9px}.project code{font-size:10px}.fob{display:block;width:27px}
- td:nth-child(2){justify-self:end}td:nth-child(3){grid-row:2;grid-column:1/3;color:var(--muted);font-size:12px}
+ td:first-child{grid-column:1/3}.project strong,.where{max-width:none}.project{gap:9px}.project code{font-size:10px}.fob{display:block;width:27px}
+ td:nth-child(2){grid-row:2;grid-column:2;justify-self:end}td:nth-child(3){grid-row:2;grid-column:1;color:var(--muted);font-size:12px}
  td:nth-child(3):before{content:"Memory  ·  ";font-family:system-ui}
  td:nth-child(4){display:flex;align-items:center;gap:3px;flex-wrap:wrap}
  td:nth-child(4):before{content:"Keep on";font:600 13px system-ui}
@@ -364,7 +366,7 @@ function modal(title, html) {
     if(document.activeElement!==document.body) opener=document.activeElement
     dialog.showModal()
   }
-  $('#close').focus()
+  ;($('#detail').querySelector('button, input')||$('#close')).focus()
 }
 function confirmAction(title,message,button,go) {
   modal(title,`<p>${message}</p><div class="save"><button id="cancel">Cancel</button><button id="confirm" class="solid">${button}</button></div>`)
@@ -393,7 +395,7 @@ async function api(path,data) {
   try {
     response=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
     value=await response.json()
-  } catch {throw Error('Can’t reach the front desk. If cathouse is still running, refresh to try again.')}
+  } catch {throw Object.assign(Error('Can’t reach the front desk. If cathouse is still running, refresh to try again.'),{lost:true})}
   if(!response.ok) throw Object.assign(Error(value.error || 'Request failed. Please refresh.'),{conflict:value.conflict})
   return value
 }
@@ -431,7 +433,8 @@ async function task(progress,work,form) {
         }
       } catch {}
     }
-    error(e.message,form)
+    error(e.message,e.lost?null:form)
+    if(e.lost) $('#alert').dataset.lost='1'
   } finally {
     busy=false
     controls.forEach(b=>b.disabled=false)
@@ -443,6 +446,7 @@ async function task(progress,work,form) {
     }
   }
 }
+const resume=[]   // sign-ins to pick up once the first status arrives
 const revOf = form => form.id==='limitForm' ? state.limitsRev : state.models[form.id].rev
 async function reload() {
   const next=await api('status'), focused=document.activeElement?.id
@@ -451,7 +455,7 @@ async function reload() {
   renderHealth(next)
   for(const form of $$('.provider')) {
     const info=next.models[form.id]
-    form.querySelector('select').disabled=false
+    form.querySelector('select').disabled=form.classList.contains('signing')
     form.querySelector('.submit').disabled=false
     const badge=form.querySelector('.current')
     badge.className='current pill'+(info.set?' good':'')
@@ -471,6 +475,7 @@ async function reload() {
   }
   limits.querySelector('button').disabled=false
   if(focused && document.activeElement===document.body) document.getElementById(focused)?.focus({preventScroll:true})
+  resume.splice(0).forEach(watch=>watch())
 }
 // Sessions stop by themselves when idle, so keep the page current without getting in the way.
 async function quiet() {
@@ -578,6 +583,7 @@ function renderHealth({sessions,storage,cleanup,t3}) {
     [t3&&!t3.server,'Restart the T3 Code server to create a link.']
   ]) if(bad) $('#metrics').insertAdjacentHTML('beforeend',`<p class="warn">${hint}</p>`)
   $$('#t3, a[href="#t3"], .t3note').forEach(el=>el.hidden=!t3)
+  if(!busy) $('#pair').disabled=!t3?.server
   $('#server').className='pill'+(t3?.server?' good':'')
   $('#server').textContent=t3?.server?'Running':'Stopped'
 }
@@ -637,7 +643,6 @@ function showFields(form,info,keep=false) {
   label()
   for(const name of ['url','key']) if(typed[name] && form.elements[name]) form.elements[name].value=typed[name]
 }
-const resume=[]
 const applied = () => state.t3?' Restart T3 Code to apply it to chats.':''
 for(const form of $$('.provider')) {
   form.oninput=()=>{form.dataset.dirty='1'; form.querySelector('.problem').textContent=''}
@@ -654,10 +659,10 @@ for(const form of $$('.provider')) {
   }
   form.elements.method.onchange=()=>{
     showFields(form,state.models[form.id])
-    if(!login.disabled) {active=false; shown('')}   // an old result doesn't belong to another method
+    if(!signing) {active=false; shown('')}   // an old result doesn't belong to another method
   }
   const box=form.querySelector('.signin'), login=form.querySelector('.login'), claude=form.id==='claude'
-  let timer, active=false
+  let timer, active=false, signing=false
   const step=(step,extra)=>api('action',{action:'login',provider:form.id,step,...extra})
   const shown=(html,then)=>{   // redraw only when it changes, so typing and focus survive
     if(box.dataset.html===html) return
@@ -668,24 +673,25 @@ for(const form of $$('.provider')) {
   }
   function show({state:stage,link,code,error:why,inUse}) {
     clearTimeout(timer)
-    login.disabled=['waiting','ready','checking'].includes(stage)
-    if(login.disabled && !active && form.elements.method.value!=='plan') {   // a reload during a sign-in
+    signing=['waiting','ready','checking'].includes(stage)
+    if(signing && !active && form.elements.method.value!=='plan') {   // a reload during a sign-in
       form.elements.method.value='plan'
       form.dataset.dirty='1'
       showFields(form,state.models[form.id])
     }
-    active=active||login.disabled
-    form.classList.toggle('signing',login.disabled)
+    active=active||signing
+    form.classList.toggle('signing',signing)
+    form.elements.method.disabled=signing
     const cancel='<div><button type="button" class="cancel">Cancel</button></div>'
     if(stage==='idle'||!active) shown('')   // an earlier result isn't news
     else if(stage==='waiting') shown('<p>Getting a sign-in link. This takes a few seconds…</p>'+cancel)
     else if(stage==='checking') shown('<p>Checking the code…</p>')
     else if(stage==='failed') shown('<p class="warn"></p>',()=>box.querySelector('p').textContent=why)
     else if(stage==='done') {
-      shown(inUse?'<p>You’re signed in.</p>':'<p>You’re signed in, but something else was saved meanwhile and is still in use. Choose “Use saved sign-in” to switch.</p>')
+      shown(inUse?'<p>You’re signed in.</p>':`<p>You’re signed in, but something else was saved meanwhile and is still in use. To switch, choose ${claude?'Claude':'ChatGPT'} plan above, then “Use saved sign-in”.</p>`)
       active=false
       delete form.dataset.dirty
-      task('Refreshing…',async()=>{await reload(); return 'Signed in.'+applied()})
+      task('Refreshing…',async()=>{await reload(); return inUse?'Signed in.'+applied():''})
     } else shown(`<ol><li><a target="_blank" rel="noreferrer">Open the ${claude?'Claude':'ChatGPT'} sign-in page</a> and approve it.</li><li>`+
       (claude?'<label>Paste the code it gives you<input class="paste" autocomplete="off" spellcheck="false"></label></li></ol><div class="flex"><button type="button" class="solid send">Finish sign-in</button><button type="button" class="cancel">Cancel</button></div>'
         :'Enter this code there. Don’t share it.<br><span class="code"></span></li></ol>'+cancel),()=>{
@@ -702,14 +708,14 @@ for(const form of $$('.provider')) {
     })
     const stop=box.querySelector('.cancel')
     if(stop) stop.onclick=()=>step('cancel').then(show,e=>error(e.message,form))
-    if(login.disabled) timer=setTimeout(watch,1500)
+    if(signing) timer=setTimeout(watch,1500)
   }
   const watch=()=>api('login/'+form.id).then(show,()=>{timer=setTimeout(watch,3000)})
   login.onclick=()=>{
     active=true
     task('Starting sign-in…',async()=>{show(await step('start',{rev:form.dataset.rev})); return ''},form)
   }
-  resume.push(watch)   // picks up a sign-in that was started before a reload
+  resume.push(watch)
 }
 const limits=$('#limitForm')
 limits.oninput=()=>limits.dataset.dirty='1'
@@ -719,7 +725,7 @@ limits.onsubmit=e=>{
   for(const [k,v] of new FormData(limits)) data[k]=Number(v)
   action(data,'Limits saved.',()=>delete limits.dataset.dirty,limits)
 }
-task('',reload).then(()=>state&&resume.forEach(watch=>watch()))
+task('',reload)
 </script>
 </body>
 </html>

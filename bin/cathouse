@@ -135,8 +135,8 @@ sync_gateways() { # container
   q config set "$n" user.cathouse.gateways="$want"
 }
 
-create() { # container thread-id
-  q copy "$BASE" "$1" -c user.cathouse.thread="$2" ${CATHOUSE_EXTRA:+-c user.cathouse.extra=true} -c boot.autostart=false -c limits.cpu="${CATHOUSE_CPU:-2}" \
+create() { # container thread-id cwd
+  q copy "$BASE" "$1" -c user.cathouse.thread="$2" -c user.cathouse.cwd="$3" ${CATHOUSE_EXTRA:+-c user.cathouse.extra=true} -c boot.autostart=false -c limits.cpu="${CATHOUSE_CPU:-2}" \
     -c limits.memory="${CATHOUSE_MEM:-2GiB}" || return 1
   q config device override "$1" root size="${CATHOUSE_DISK:-10GiB}" || return 1
   [ ! -e "$DB" ] || q config device add "$1" t3 proxy bind=instance listen="tcp:127.0.0.1:$T3_PORT" connect="tcp:127.0.0.1:$T3_PORT"
@@ -193,7 +193,7 @@ start() { # thread-id cwd
     exec 9>"$RUN/$n.lock"; flock 9
     mkdir -p "$RUN/$n" && touch "$RUN/$n/used" || exit 1
     if [ -z "$(status_of "$n")" ]; then
-      create "$n" "$1" && sync_mounts "$n" "$cwd" && sync_gateways "$n" || { q delete -f "$n" 2>/dev/null; exit 1; }
+      create "$n" "$1" "$cwd" && sync_mounts "$n" "$cwd" && sync_gateways "$n" || { q delete -f "$n" 2>/dev/null; exit 1; }
     else
       # Claude and Codex get different folders from Pi and OpenCode, so they can't use one container at the same time.
       old=$(incus config get "$n" user.cathouse.profile </dev/null)
