@@ -61,9 +61,12 @@ curl -fsSL https://raw.githubusercontent.com/alimohammed1624/cathouse/main/insta
 ```
 
 The installer lists what it will change and asks first. Then it asks how your agents reach their
-models: a Claude or ChatGPT plan, an API key, or your own gateway, such as
-[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI). It takes a few minutes. Run it again to
-upgrade.
+models: a Claude or ChatGPT plan, an API key, or your own router or proxy, such as
+[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI). One at `localhost` works too. It takes a few
+minutes. Run it again to upgrade.
+
+Pi and OpenCode use the same API key or proxy. They can't use a Claude or ChatGPT plan you signed in to for
+Claude Code or Codex, because the providers don't allow that.
 
 <details>
 <summary><strong>What it changes on your computer</strong></summary>
@@ -169,8 +172,8 @@ running command, a preview in use or an `overnight` keeps one going.
 ## House rules
 
 - **Limited capacity.** Each container gets up to 2 CPUs, 2 GB of memory and 10 GB of disk. When the
-  house is full, the longest-idle one is stopped to make room. Change this in
-  `~/.config/cathouse/env`, then run `systemctl --user restart cathouse`.
+  house is full, the longest-idle one is stopped to make room. Change this with
+  `cathouse frontdesk`.
 - **Push from outside.** Your GitHub login isn't passed into containers.
 - **Thin walls.** This keeps agents out of each other's way, but it is **not a security boundary**.
   Every container can read your model key, the project's Git data and the shared agent history. Use a
@@ -193,7 +196,7 @@ Not a terminal person? `cathouse frontdesk` opens a page where you can manage se
 models and set limits.
 
 <p align="center">
-  <img alt="The front desk page, with two sessions, health, model access and limits" src="docs/front-desk.png" width="820">
+  <img alt="The front desk page, with three sessions, health, model access and limits" src="docs/front-desk.png" width="820">
 </p>
 
 It's only reachable from the computer cathouse runs on, and it never shows a saved key again.
