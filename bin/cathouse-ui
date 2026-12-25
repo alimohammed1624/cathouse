@@ -364,8 +364,8 @@ def command(*args, timeout=150):
         why = next((message for part, message in FAILURES if part in text), None)
         if not why and sessions() is None:
             why = "Incus isn’t responding. Restarting this computer usually fixes that."
-        why = why or {"turnon": "Its container couldn’t start. Getting a fresh container may fix it.",
-                      "roundtwo": "A new container couldn’t start."}.get(args[0], "Incus couldn’t do it. Try again in a moment.")
+        why = why or {"warmup": "Its container couldn’t start. Getting a fresh container may fix it.",
+                      "freshenup": "A new container couldn’t start."}.get(args[0], "Incus couldn’t do it. Try again in a moment.")
         kept = " The old container was kept, with everything in it." if "old one was kept" in text else ""
         raise Problem("That didn’t work. " + why + kept)
     return r.stdout.decode(errors="replace")
@@ -402,14 +402,14 @@ def action(data):
             raise Problem("T3 Code did not restart. Check the cathouse user service.")
         if not active("cathouse.service"):
             raise Problem("T3 Code was restarted but isn’t running. Check the cathouse user service.")
-    elif cmd == "changethesheets":
+    elif cmd == "housekeeping":
         return {"count": len(command(cmd, timeout=180).splitlines())}
-    elif cmd in ("turnon", "pullout", "roundtwo", "kickout", "allnighter"):
+    elif cmd in ("warmup", "lightsout", "freshenup", "checkout", "overnight"):
         name = data.get("name")
         if not isinstance(name, str) or not re.fullmatch(SESSION, name):
             raise Problem("Invalid session name.")
         extra = []
-        if cmd == "allnighter":
+        if cmd == "overnight":
             if type(data.get("keep")) is not bool:
                 raise Problem("Choose whether to keep this session running.")
             extra = ["on" if data["keep"] else "off"]

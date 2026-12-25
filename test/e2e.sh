@@ -54,13 +54,13 @@ check "continues after its container was deleted" "$(say "$T1" "and now?")" "COD
 
 for r in one two; do git init -q -b main "$W/$r"; git -C "$W/$r" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m i; git -C "$W/$r" worktree add -q "$W/multi/$r"; done
 check "several repositories in one folder" "$(cd "$W/multi" && $C exec "e2e-multi-$X" "$W/multi" bash -c 'git -C one status -s && git -C two status -s && echo both' </dev/null 2>&1)" "both"
-n=$($C name "e2e-multi-$X"); incus exec "$n" -- touch /opt/mess </dev/null; "$C" roundtwo "e2e-multi-$X" >/dev/null
-check "round two gives a clean container" "$(incus exec "$n" -- sh -c 'ls /opt/mess 2>&1' </dev/null)" "No such file"
+n=$($C name "e2e-multi-$X"); incus exec "$n" -- touch /opt/mess </dev/null; "$C" freshenup "e2e-multi-$X" >/dev/null
+check "freshening up gives a clean container" "$(incus exec "$n" -- sh -c 'ls /opt/mess 2>&1' </dev/null)" "No such file"
 "$C" rm "e2e-multi-$X"; n=$(CATHOUSE_DISK=2GiB $C start "e2e-multi-$X" "$W/multi")
 check "a chat can't go over its disk limit" "$(incus exec "$n" -- sh -c 'fallocate -l 3G /big 2>&1; rm -f /big' </dev/null)" "quota exceeded"
 check "the limit stops an idle chat to make room" "$(CATHOUSE_MAX_RUNNING=2 $C stop "e2e-multi-$X"; CATHOUSE_MAX_RUNNING=2 $C start "e2e-multi-$X" "$W/multi" 2>&1; incus list '^cathouse-' status=running -c n -f csv </dev/null | wc -l | sed 's/^/running=/')" "running=2"
-"$C" allnighter "$n"; CATHOUSE_IDLE=0 "$C" clean >/dev/null; check "an all-nighter isn't stopped when idle" "$(incus config get "$n" user.cathouse.keep </dev/null) $(state "e2e-multi-$X")" "true RUNNING"; "$C" allnighter "$n" off
-check "a shell opens inside the container" "$(echo 'hostname; exit' | "$C" slipinto "$n" 2>/dev/null)" "$n"
+"$C" overnight "$n"; CATHOUSE_IDLE=0 "$C" clean >/dev/null; check "an overnight session isn't stopped when idle" "$(incus config get "$n" user.cathouse.keep </dev/null) $(state "e2e-multi-$X")" "true RUNNING"; "$C" overnight "$n" off
+check "a shell opens inside the container" "$(echo 'hostname; exit' | "$C" visit "$n" 2>/dev/null)" "$n"
 "$C" rm "e2e-multi-$X"
 mkdir "$W/plain"; p=$($C name "folder:$W/plain")
 check "runs on a plain folder, outside T3 Code" "$($C run "$W/plain" sh -c 'touch made; uname -n' </dev/null) $(ls "$W/plain")" "$p made"
@@ -78,8 +78,21 @@ if [ -x "$HOME/.local/share/cathouse/bin/pi-real" ]; then
   $C run "$W/plain" claude --version </dev/null >/dev/null; $C run "$W/plain" sleep 8 </dev/null & sleep 3
   check "won't swap agents under a running one" "$($C run "$W/plain" pi --version </dev/null 2>&1)" "another agent is still running"; wait $!
 fi
+# A fresh container only replaces the old one once it runs, and keeps its settings.
+mkdir "$W/keeper"; k=$($C name "folder:$W/keeper"); $C run "$W/keeper" sudo touch /opt/mine </dev/null; "$C" overnight "$k"
+mv "$W/keeper" "$W/moved"
+check "a failed fresh container says so" "$($C freshenup "$k" 2>&1; echo "exit=$?")" "exit=1"
+mv "$W/moved" "$W/keeper"
+check "and keeps the old one" "$($C run "$W/keeper" ls /opt/mine </dev/null 2>&1)" "/opt/mine"
+check "a start that can't work keeps it too" "$(CATHOUSE_BASE=no-such-base $C freshenup "$k" 2>&1; $C run "$W/keeper" ls /opt/mine </dev/null 2>&1)" "/opt/mine"
+"$C" freshenup "$k" >/dev/null 2>&1
+check "freshening up keeps overnight on" "$(incus config get "$k" user.cathouse.keep </dev/null) $($C run "$W/keeper" ls /opt/mine </dev/null 2>&1)" "true ls: cannot access"
+mkdir "$W/extra"; before=$(incus list '^cathouse-[0-9a-f]{12}$' status=running -c n -f csv </dev/null | sort | paste -sd' ')
+CATHOUSE_EXTRA=1 CATHOUSE_MAX_RUNNING=1 $C run "$W/extra" true </dev/null; "$C" rm "folder:$W/extra"
+check "a sign-in's container stops nothing" "$(incus list '^cathouse-[0-9a-f]{12}$' status=running -c n -f csv </dev/null | sort | paste -sd' ')" "$before"
+"$C" checkout "$k"
 check "works with no T3 Code data at all" "$(CLAUDE_CONFIG_DIR=$W/none/claude CATHOUSE_T3_HOME=$W/none $C run "$W/plain" echo hi </dev/null 2>&1; CATHOUSE_T3_HOME=$W/none "$C" clean 2>&1)" "hi"
-"$C" kickout "$p"
+"$C" checkout "$p"
 if [ -x "${C%/*}/codex-real" ]; then
   cleanup
   T1= T2=
@@ -119,8 +132,8 @@ for agent in pi opencode; do
   model=cathouse-anthropic/claude-sonnet-5-6
   if [ "$agent" = pi ]; then args=(-p --offline); else args=(run --auto); fi
   guard='test -z "$CLAUDE_CODE_OAUTH_TOKEN$CODEX_HOME" && test ! -e "$CATHOUSE_T3_HOME/codex/auth.json" && ! mountpoint -q "$CATHOUSE_T3_HOME/codex"'
-  check "$agent from the terminal without plan credentials" "$(CLAUDE_CODE_OAUTH_TOKEN=must-not-escape "$C" hookup "$W/plain" "$agent" "${args[@]}" --model "$model" "RUN: $guard && echo safe-\$(hostname)" </dev/null 2>&1)" "safe-$p"
-  check "$agent through OpenAI Responses" "$("$C" hookup "$W/plain" "$agent" "${args[@]}" --model cathouse-openai/gpt-6.3-astra 'RUN: echo at-$(hostname)' </dev/null 2>&1)" "at-$p"
+  check "$agent from the terminal without plan credentials" "$(CLAUDE_CODE_OAUTH_TOKEN=must-not-escape "$C" entertain "$W/plain" "$agent" "${args[@]}" --model "$model" "RUN: $guard && echo safe-\$(hostname)" </dev/null 2>&1)" "safe-$p"
+  check "$agent through OpenAI Responses" "$("$C" entertain "$W/plain" "$agent" "${args[@]}" --model cathouse-openai/gpt-6.3-astra 'RUN: echo at-$(hostname)' </dev/null 2>&1)" "at-$p"
   "$C" rm "$p"
   chat() {
     timeout 80 t3 thread start --base-dir "$B" "$W/repo" "CODEWORD-$1

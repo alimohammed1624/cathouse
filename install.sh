@@ -243,7 +243,7 @@ main() {
   fi
   for agent in claude codex pi opencode; do ! have "$agent" || break; done
   if [ ! -x "$t3" ]; then
-    echo; say "Open for business. Try:  cathouse hookup ~/some/project $agent"
+    echo; say "Open for business. Try:  cathouse entertain ~/some/project $agent"
     say "Prefer a page to a terminal? Run:  cathouse ui"; return
   fi
   systemctl --user restart cathouse
@@ -255,7 +255,7 @@ main() {
   echo
   say "Open for business. In T3 Code, go to Settings > Environments > Add environment and paste:"
   echo "  $link"
-  say "The link works for an hour. From the terminal, try:  cathouse hookup ~/some/project $agent"
+  say "The link works for an hour. From the terminal, try:  cathouse entertain ~/some/project $agent"
   say "For sessions, settings and sign-in, run:  cathouse ui"
   [ -n "${CATHOUSE_ON_MAC:-}" ] || say "T3 Code on another device? Run:  $t3 pair --base-dir $home --tailscale --tailscale-serve-port 8443"
 }

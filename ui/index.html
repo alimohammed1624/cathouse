@@ -223,7 +223,7 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
 </div></header>
 <main class="wrap">
 <div class="hero">
-<div><h1>Front desk</h1><p>A house of ill repute for well-behaved agents.</p></div>
+<div><h1>Front desk</h1><p>A discreet establishment for well-behaved agents.</p></div>
 <svg class="art" aria-hidden="true" viewBox="0 0 500 184" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round">
 <defs>
 <path id="spark" d="M0-10Q1 0 7 0 1 0 0 10-1 0-7 0-1 0 0-10" fill="var(--gold)" stroke="none"/>
@@ -276,12 +276,12 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
 <div class="head">
 <div><div class="flex"><h2 id="rooms">Sessions</h2><span class="label">lineup</span></div><p class="sub" id="summary" aria-live="polite">Checking Incus…</p></div>
 <div class="flex"><button class="icon" id="refresh" title="Refresh status" aria-label="Refresh status" data-icon="refresh"></button>
-<button class="two" id="clean" disabled data-icon="broom"><span>Run cleanup<span class="cmd">changethesheets</span></span></button></div>
+<button class="two" id="clean" disabled data-icon="broom"><span>Run cleanup<span class="cmd">housekeeping</span></span></button></div>
 </div>
 <div id="empty"><p>Loading sessions…</p></div>
 <table hidden><caption class="sr">Current agent sessions</caption>
 <thead><tr><th>Project</th><th>State</th><th>Memory</th><th>Keep on</th><th>Actions</th></tr></thead><tbody></tbody></table>
-<div class="flex tools" data-icon="moon"><span><strong>Keep on</strong> <code>allnighter</code> keeps a session running when idle. <strong>Stop</strong> <code>pullout</code> interrupts anything running in it.</span></div>
+<div class="flex tools" data-icon="moon"><span><strong>Keep on</strong> <code>overnight</code> keeps a session running when idle. <strong>Stop</strong> <code>lightsout</code> interrupts anything running in it.</span></div>
 </section>
 <aside class="card pad" id="health" aria-labelledby="healthTitle">
 <div>
@@ -493,8 +493,8 @@ async function quiet() {
 }
 setInterval(quiet,15000)
 document.addEventListener('visibilitychange',quiet)
-const doing={turnon:'Starting the session…',pullout:'Stopping the session…',roundtwo:'Getting a fresh container…',
-  kickout:'Removing the session…',changethesheets:'Cleaning up…',restart:'Restarting T3 Code…',model:'Saving…',limits:'Saving…'}
+const doing={warmup:'Starting the session…',lightsout:'Stopping the session…',freshenup:'Getting a fresh container…',
+  checkout:'Removing the session…',housekeeping:'Cleaning up…',restart:'Restarting T3 Code…',model:'Saving…',limits:'Saving…'}
 function action(data,message,done,form) {
   return task(doing[data.action]||'Working…',async()=>{
     const result=await api('action',data)
@@ -506,7 +506,7 @@ function action(data,message,done,form) {
 $('#refresh').onclick=()=>task('Refreshing…',reload)
 $('#clean').onclick=()=>confirmAction('Run cleanup?',
   'Idle sessions will stop.'+(state.t3?' Containers for deleted or archived T3 Code chats may be removed, including their packages, databases and files outside the project. Project files and shared agent history stay.':' Nothing is deleted.'),
-  'Run cleanup',()=>action({action:'changethesheets'},r=>`Cleanup complete. Sessions stopped or removed: ${r.count}.`))
+  'Run cleanup',()=>action({action:'housekeeping'},r=>`Cleanup complete. Sessions stopped or removed: ${r.count}.`))
 
 const text = s => {const el=document.createElement('i'); el.textContent=s; return el.innerHTML}
 // The folder name is enough, unless two sessions share it.
@@ -532,10 +532,10 @@ function renderSessions(rooms,t3) {
   const running=rooms.filter(r=>r.state==='running').length
   $('#summary').textContent=`${running} running · ${rooms.filter(r=>r.state==='stopped').length} stopped`
   if (!rooms.length) empty.innerHTML=`${icon('box')}<h3>No sessions yet</h3>
-    <p>${t3?'Start a chat in T3 Code and it appears here. Or open':'Open'} a terminal and run this, with your own project folder:</p><code>cathouse hookup ~/my-project claude</code>`
+    <p>${t3?'Start a chat in T3 Code and it appears here. Or open':'Open'} a terminal and run this, with your own project folder:</p><code>cathouse entertain ~/my-project claude</code>`
   $('tbody').replaceChildren(...rooms.map((r,index)=>{
     const row=document.createElement('tr'), on=r.state==='running'
-    const cmd=on?'pullout':'turnon', verb=on?'Stop':'Start'
+    const cmd=on?'lightsout':'warmup', verb=on?'Stop':'Start'
     row.innerHTML=`<td><div class="project">${fob(index+1)}<div><strong></strong><span class="where"></span><code></code></div></div></td>
       <td><span class="pill${on?' good':''}"></span></td><td></td>
       <td><button role="switch" class="switch" aria-checked="${r.keep}"><span></span></button></td>
@@ -553,19 +553,19 @@ function renderSessions(rooms,t3) {
       btn.id=cls+r.name
       btn.onclick=click
     }
-    control('switch','Keep on when idle',()=>action({action:'allnighter',name:r.name,id:r.id,keep:!r.keep},
+    control('switch','Keep on when idle',()=>action({action:'overnight',name:r.name,id:r.id,keep:!r.keep},
       r.keep?'Idle cleanup enabled.':'This session will stay on when idle.'))
     control('action',verb,()=>action({action:cmd,name:r.name,id:r.id},made(on?'Session stopped.':'Session started.')))
     control('more','More actions',()=>{
-      modal(r.project,`<button id="fresh" class="two">${icon('refresh')}<span>Fresh container<span class="cmd">roundtwo</span></span></button>
-        <button id="remove" class="two warn">${icon('trash')}<span>Remove session<span class="cmd">kickout</span></span></button>`)
+      modal(r.project,`<button id="fresh" class="two">${icon('refresh')}<span>Fresh container<span class="cmd">freshenup</span></span></button>
+        <button id="remove" class="two warn">${icon('trash')}<span>Remove session<span class="cmd">checkout</span></span></button>`)
       for(const fresh of [true,false]) {
         const verb=fresh?'Get a fresh container':'Remove session'
         $(fresh?'#fresh':'#remove').onclick=()=>confirmAction(verb+' for '+r.project+'?',
           `<span class="which"><b>${text(r.path)}</b><code>${r.name}</code></span>`+(fresh?'The current container is deleted once a new one is running.'+
             (!on&&state.sessions.filter(s=>s.state==='running').length>=state.limits.running?' You’re at the running limit, so the longest-idle session will be stopped.':''):'This deletes the session’s container.')+
           ' Running processes stop. Installed packages, databases and files outside the project are lost. Project files and shared agent history stay.',
-          verb,()=>action({action:fresh?'roundtwo':'kickout',name:r.name,id:r.id},made(fresh?'Fresh container started.':'Session removed.')))
+          verb,()=>action({action:fresh?'freshenup':'checkout',name:r.name,id:r.id},made(fresh?'Fresh container started.':'Session removed.')))
       }
     })
     return row
@@ -617,7 +617,7 @@ function renderOthers(models) {
   box.querySelector('h3').textContent=names
   box.querySelector('p').innerHTML=how.length
     ? `Use what’s saved above: ${how.join(', and ')}.`
-    : 'Can’t use plan sign-ins from Claude Code or Codex. Save an API key or gateway above, or sign in with the agent’s own command: <code>cathouse hookup ~/project '+(models.others[0]||'').toLowerCase()+'</code>'
+    : 'Can’t use plan sign-ins from Claude Code or Codex. Save an API key or gateway above, or sign in with the agent’s own command: <code>cathouse entertain ~/project '+(models.others[0]||'').toLowerCase()+'</code>'
 }
 function showFields(form,info,keep=false) {
   const typed=keep?Object.fromEntries(new FormData(form)):{}

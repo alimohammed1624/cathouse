@@ -1,7 +1,7 @@
 # The Linux side of cathouse on a Mac: a small Ubuntu with systemd, in one privileged container.
 FROM ubuntu:26.04
 ARG USER_NAME USER_ID
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
       systemd systemd-sysv dbus dbus-user-session libpam-systemd sudo ca-certificates curl git jq sqlite3 python3 acl bsdextrautils \
       incus-base incus-client btrfs-progs dnsmasq-base uidmap iptables procps iproute2 xz-utils \
     && rm -rf /var/lib/apt/lists/* \

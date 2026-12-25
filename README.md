@@ -1,20 +1,20 @@
 <h1 align="center">cathouse</h1>
 
-<p align="center"><strong>A house of ill repute for well-behaved agents.</strong></p>
+<p align="center"><strong>A discreet establishment for well-behaved agents.</strong></p>
 
 <p align="center">Every coding agent gets a room of its own. When it's over, the room is gone, but the agent remembers everything.</p>
 
-| The menu | For the shy | What you get |
+| The menu | For short | What you get |
 | --- | --- | --- |
 | `cathouse lineup` | `ls` | See who's in tonight |
-| `cathouse turnon` | `start` | Start a container |
-| `cathouse hookup` | `run` | An agent and a folder, in a room of their own |
-| `cathouse slipinto` | `shell` | Open a shell inside it |
-| `cathouse allnighter` | `keep` | Keep it going, even when idle |
-| `cathouse pullout` | `stop` | Stop it |
-| `cathouse roundtwo` | `fresh` | Same session, fresh container |
-| `cathouse kickout` | `rm` | Remove it, but keep your files and the agent's memory |
-| `cathouse changethesheets` | `clean` | Clean up. Runs by itself every minute. |
+| `cathouse warmup` | `start` | Start a container |
+| `cathouse entertain` | `run` | An agent and a folder, in a room of their own |
+| `cathouse visit` | `shell` | Open a shell inside it |
+| `cathouse overnight` | `keep` | Keep it going, even when idle |
+| `cathouse lightsout` | `stop` | Stop it |
+| `cathouse freshenup` | `fresh` | Same session, fresh container |
+| `cathouse checkout` | `rm` | Remove it, but keep your files and the agent's memory |
+| `cathouse housekeeping` | `clean` | Clean up. Runs by itself every minute. |
 | `cathouse frontdesk` | `ui` | Do all of this from a web page |
 
 <p align="center">
@@ -139,21 +139,21 @@ incus list '^cathouse-' -c n -f csv | xargs -r -n1 incus delete -f
 ## First night
 
 ```sh
-cathouse hookup ~/code/my-app claude
+cathouse entertain ~/code/my-app claude
 ```
 
 Swap `claude` for `codex`, `pi`, `opencode` or any other command. Leave it out and you get a shell.
 
 Pi and OpenCode use your API keys or gateway. For a gateway, pick a `cathouse-anthropic` or
 `cathouse-openai` model. Claude and ChatGPT plan sign-ins stay with their own agents. To sign in
-separately, use Pi's `/login` in a room or run `cathouse hookup ~/code/my-app opencode auth login`.
+separately, use Pi's `/login` in a room or run `cathouse entertain ~/code/my-app opencode auth login`.
 Settings and history stay in `~/.t3-cathouse/pi` and `~/.t3-cathouse/opencode`.
 
 A folder always gets the same container. To run several agents on one project, give each its own Git
 worktree. The other commands take a session name from `cathouse lineup`:
 
 ```sh
-cathouse slipinto cathouse-98773d30e7e8
+cathouse visit cathouse-98773d30e7e8
 ```
 
 ## The morning after
@@ -164,11 +164,11 @@ cathouse slipinto cathouse-98773d30e7e8
 | Packages, databases and files outside the project | Kept | **Gone** |
 
 Containers stop after 30 idle minutes and start again when you next use them. An open terminal, a
-running command, a preview in use or an `allnighter` keeps one going.
+running command, a preview in use or an `overnight` keeps one going.
 
 ## House rules
 
-- **Three at a time.** Each container gets up to 2 CPUs, 2 GB of memory and 10 GB of disk. When the
+- **Limited capacity.** Each container gets up to 2 CPUs, 2 GB of memory and 10 GB of disk. When the
   house is full, the longest-idle one is stopped to make room. Change this in
   `~/.config/cathouse/env`, then run `systemctl --user restart cathouse`.
 - **Push from outside.** Your GitHub login isn't passed into containers.

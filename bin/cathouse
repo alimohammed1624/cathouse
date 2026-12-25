@@ -1,17 +1,17 @@
 #!/bin/bash
 # cathouse: a disposable Incus container for each coding agent session.
-#   ls,      lineup                        list the containers
-#   start,   turnon <session> [folder]     create or start one; a new one needs its project folder
-#   run,     hookup <folder> [command...]  run an agent or any command on a folder, in the folder's own container
-#   shell,   slipinto <session>            open a shell inside it
-#   keep,    allnighter <session> [off]    keep it running even when idle
-#   stop,    pullout <session>             stop it
-#   fresh,   roundtwo <session>            same session, fresh container
-#   rm,      kickout <session>             remove it; its project files and agent history stay
-#   ui,      frontdesk                     open the web controls
-#   clean,   changethesheets               stop idle containers, and remove those of archived or deleted T3 Code chats
-#   name <session>                         print the container name
-#   exec <session> <folder> <command...>   run a command inside it, with this environment's agent settings
+#   ls,      lineup                          list the containers
+#   start,   warmup <session> [folder]       create or start one; a new one needs its project folder
+#   run,     entertain <folder> [command...] run an agent or any command on a folder, in the folder's own container
+#   shell,   visit <session>                 open a shell inside it
+#   keep,    overnight <session> [off]       keep it running even when idle
+#   stop,    lightsout <session>             stop it
+#   fresh,   freshenup <session>             same session, fresh container
+#   rm,      checkout <session>              remove it; its project files and agent history stay
+#   ui,      frontdesk                       open the web controls
+#   clean,   housekeeping                    stop idle containers, and remove those of archived or deleted T3 Code chats
+#   name <session>                           print the container name
+#   exec <session> <folder> <command...>     run a command inside it, with this environment's agent settings
 # <session> is a container name from `cathouse ls`, a T3 Code thread ID, or any name you choose.
 set -euo pipefail
 case ${1:-} in ui|frontdesk) exec "$(dirname "$(readlink -f "$0")")/cathouse-ui" open ;; esac
@@ -50,7 +50,7 @@ status_of() { incus list "^$1\$" -c s -f csv </dev/null; }
 mounts_for() { # cwd container -> lines of: device, source, path in container, read-only
   local cwd=$1 root f g seen=() s i=0 cfg=${CLAUDE_CONFIG_DIR:-$T3_HOME/claude}
   root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || root=$cwd
-  # A folder session created by hookup may be reopened by name, including from the UI.
+  # A folder session created by entertain may be reopened by name, including from the UI.
   if [ -d "$root/.git" ] && [ "${CATHOUSE_ALLOW_SHARED:-0}" != 1 ] && [ "$(thread_of "$2")" != "folder:$cwd" ]; then
     die "this session uses the project's own checkout, which others would share. Start it in a new worktree."; return 1
   fi
@@ -302,15 +302,15 @@ lineup() {
 thread_of() { incus config get "$(name_of "$1")" user.cathouse.thread </dev/null; }
 
 case ${1:-} in
-  run|hookup) shift; [ $# -gt 0 ] || { die "which folder?"; exit 2; }; run_on "$@" ;;
+  run|entertain) shift; [ $# -gt 0 ] || { die "which folder?"; exit 2; }; run_on "$@" ;;
   ls|lineup) lineup ;;
-  start|turnon) cwd=${3:-$(folder_of "$2")}; start "$2" "$cwd" ;;
-  shell|slipinto) cwd=$(folder_of "$2"); tid=$(thread_of "$2"); run_in "$tid" "$cwd" /bin/bash ;;
-  keep|allnighter) [ "${3:-on}" = off ] && on=false || on=true; q config set "$(name_of "$2")" user.cathouse.keep="$on" ;;
-  stop|pullout) halt "$(name_of "$2")" ;;
-  fresh|roundtwo) refresh "$(name_of "$2")" ;;
-  rm|kickout) q delete -f "$(name_of "$2")" ;;
-  clean|changethesheets) clean ;;
+  start|warmup) cwd=${3:-$(folder_of "$2")}; start "$2" "$cwd" ;;
+  shell|visit) cwd=$(folder_of "$2"); tid=$(thread_of "$2"); run_in "$tid" "$cwd" /bin/bash ;;
+  keep|overnight) [ "${3:-on}" = off ] && on=false || on=true; q config set "$(name_of "$2")" user.cathouse.keep="$on" ;;
+  stop|lightsout) halt "$(name_of "$2")" ;;
+  fresh|freshenup) refresh "$(name_of "$2")" ;;
+  rm|checkout) q delete -f "$(name_of "$2")" ;;
+  clean|housekeeping) clean ;;
   name) name_of "$2"; echo ;;
   exec) shift; run_in "$@" ;;
   *) sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0" >&2; exit 2 ;;

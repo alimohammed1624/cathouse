@@ -178,9 +178,9 @@ esac
         self.assertEqual(self.env.read_bytes(), saved)
         # A container that replaced the one on the page must never be touched.
         (self.folder / "uuid").write_text("uuid-2")
-        for cmd in ("kickout", "roundtwo", "pullout"):
+        for cmd in ("checkout", "freshenup", "lightsout"):
             self.send(409, action=cmd, name="cathouse-123456789abc", id=old["sessions"][0]["id"])
-        self.send(409, action="kickout", name="cathouse-aaaaaaaaaaaa", id="uuid-2")
+        self.send(409, action="checkout", name="cathouse-aaaaaaaaaaaa", id="uuid-2")
         self.assertNotIn("delete", (self.folder / "calls").read_text())
 
     def test_names(self):
@@ -208,7 +208,7 @@ esac
         for invalid in (0, -1, 1.5, True, "10", 999999999):
             self.send(400, action="limits", cpu=invalid, memory=4, disk=10, running=2, idle=3)
         for name in ("cathouse-base", "cathouse-123456789abc\n", "bad;exit", "-f", [], None):
-            self.send(400, action="kickout", name=name)
+            self.send(400, action="checkout", name=name)
         self.send(400, action="exec", name="cathouse-123456789abc")
         # Reading the status is fine. Nothing may have been changed.
         for call in (self.folder / "calls").read_text().splitlines():
@@ -222,7 +222,7 @@ esac
         self.send(400, action="pair")
         (self.folder / "incus").write_text(f"#!/bin/sh\necho {NEW}; echo {OLD} >&2; exit 1\n")
         self.assertIsNone(self.status()["sessions"])
-        self.send(400, action="pullout", name="cathouse-123456789abc")
+        self.send(400, action="lightsout", name="cathouse-123456789abc")
 
 
 if __name__ == "__main__":
