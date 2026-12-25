@@ -15,9 +15,10 @@
 | `cathouse roundtwo` | `fresh` | Same session, fresh container |
 | `cathouse kickout` | `rm` | Remove it, but keep your files and the agent's memory |
 | `cathouse changethesheets` | `clean` | Clean up. Runs by itself every minute. |
+| `cathouse frontdesk` | `ui` | Do all of this from a web page |
 
 <p align="center">
-  <img alt="A terminal showing cathouse lineup with three sessions, then allnighter, pullout and kickout, and a second lineup with two sessions left" src="docs/lineup.png" width="720">
+  <img alt="Demo: listing sessions in a terminal, running Claude in a new one, then keeping one session on and stopping another from the web page" src="docs/demo.gif" width="860">
 </p>
 
 <p align="center">
@@ -32,6 +33,7 @@
   <a href="#first-night">First night</a> ·
   <a href="#the-morning-after">The morning after</a> ·
   <a href="#house-rules">House rules</a> ·
+  <a href="#the-front-desk">The front desk</a> ·
   <a href="#room-service">Room service</a> ·
   <a href="#behind-the-curtain">Behind the curtain</a>
 </p>
@@ -126,7 +128,7 @@ rm ~/.local/bin/cathouse
 On Ubuntu, this removes the services and every container. Your agent history stays in `~/.t3-cathouse`.
 
 ```sh
-systemctl --user disable --now cathouse cathouse-ports cathouse-clean.timer
+systemctl --user disable --now cathouse cathouse-ports cathouse-ui cathouse-clean.timer
 incus list '^cathouse-' -c n -f csv | xargs -r -n1 incus delete -f
 ```
 
@@ -182,12 +184,21 @@ running command, a preview in use or an `allnighter` keeps one going.
   ```
 
 - Sessions in the same project share its Git branches and settings, as Git worktrees normally do.
-- On a Mac, changes you make to files from the Mac may not trigger hot reload inside a session. Changes
-  the agent makes do.
 - On a Mac, Docker Desktop needs a paid plan at larger companies.
 - On Ubuntu, files an agent creates with `sudo` inside the project folder belong to root on your computer too.
 
 </details>
+
+## The front desk
+
+Not a terminal person? `cathouse frontdesk` opens a page where you can manage sessions, sign in to your
+models and set limits.
+
+<p align="center">
+  <img alt="The front desk page, with two sessions, health, model access and limits" src="docs/front-desk.png" width="820">
+</p>
+
+It's only reachable from the computer cathouse runs on, and it never shows a saved key again.
 
 ## Room service
 
@@ -240,6 +251,7 @@ agent there. Apps connect through small wrappers that send each session's work i
 | `bin/claude` | T3 Code runs this as Claude. It starts the real one inside the chat's container. |
 | `bin/codex` | T3 Code shares one Codex connection between chats. This routes each chat to its own Codex, inside its container. |
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
+| `bin/cathouse-ui`, `ui/` | The front desk page. |
 | `bin/cathouse-ports` | Makes dev servers inside containers show up in T3 Code, under the right chat. |
 | `install.sh` | Prepares the system, then runs `setup.sh`. |
 | `setup.sh` | Builds the base container and sets up the services. |
