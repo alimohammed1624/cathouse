@@ -166,20 +166,28 @@ raise_limits() { [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ] &
 
 # Inside the Mac's container: Linux versions of the agents the Mac has.
 linux_agents() {
+  mkdir -p "$HOME/.local/bin"
   for agent in $CATHOUSE_AGENTS; do
-    ! have "$agent" || continue
-    say "Installing $agent for Linux..."
-    case $agent in
-      claude) curl -fsSL https://claude.ai/install.sh | bash >/dev/null 2>&1 ;;
-      pi) pi_node && npm install -g --prefix "$HOME/.local" --ignore-scripts @earendil-works/pi-coding-agent ;;
-      opencode) curl -fsSL https://opencode.ai/install | bash -s -- --no-modify-path && have opencode ;;
-      t3) curl -fsSL https://t3.codes/install.sh | sh >/dev/null 2>&1 ;;
-      codex) mkdir -p "$HOME/.local/bin"; a=codex-$(uname -m)-unknown-linux-musl
-        get=$(mktemp -d)
-        fetch "https://github.com/openai/codex/releases/latest/download/$a.tar.gz" "$get/codex.tar.gz" &&
-          tar -xzf "$get/codex.tar.gz" -C "$get" && mv "$get/$a" "$HOME/.local/bin/codex" && rm -r "$get" ;;
-    esac || die "couldn't install $agent. Check your connection and run this again. It continues where it stopped."
+    have "$agent" || say "Installing $agent for Linux..."
+    tries=0
+    until have "$agent"; do
+      tries=$((tries + 1))
+      [ "$tries" -le 4 ] || die "couldn't install $agent. Check your connection and run this again. It continues where it stopped."
+      [ "$tries" = 1 ] || sleep 5
+      linux_agent "$agent" || true
+    done
   done
+}
+linux_agent() {
+  case $1 in
+    claude) curl -fsSL https://claude.ai/install.sh | bash ;;
+    pi) pi_node && npm install -g --prefix "$HOME/.local" --ignore-scripts @earendil-works/pi-coding-agent ;;
+    opencode) curl -fsSL https://opencode.ai/install | bash -s -- --no-modify-path ;;
+    t3) curl -fsSL https://t3.codes/install.sh | sh ;;
+    codex) a=codex-$(uname -m)-unknown-linux-musl; get=$HOME/.cache/cathouse; mkdir -p "$get"
+      fetch "https://github.com/openai/codex/releases/latest/download/$a.tar.gz" "$get/codex.tar.gz" &&
+        tar -xzf "$get/codex.tar.gz" -C "$get" && mv "$get/$a" "$HOME/.local/bin/codex"; rm -f "$get/codex.tar.gz" ;;
+  esac >/dev/null 2>&1
 }
 
 main() {
