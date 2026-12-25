@@ -138,6 +138,15 @@ mac() {
   case ":$PATH_BEFORE:" in *":$HOME/.local/bin:"*) ;; *) say "Add ~/.local/bin to your PATH to use the cathouse command." ;; esac
 }
 
+# Downloads to a file, picking up where it left off if the connection drops.
+fetch() { # address file
+  n=0
+  until curl -fsSL -C - --retry 3 --connect-timeout 20 "$1" -o "$2"; do
+    n=$((n + 1)); [ "$n" -lt 6 ] || return 1
+    sleep 3
+  done
+}
+
 # A standalone Node also works in an existing session without Ubuntu's libnode packages.
 pi_node() {
   dir=$HOME/.local/share/cathouse/node
@@ -145,7 +154,9 @@ pi_node() {
     case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; *) die "Pi needs Node on this architecture." ;; esac
     node_url=https://nodejs.org/dist/latest-v24.x
     file=$(curl -fsSL "$node_url/SHASUMS256.txt" | awk "/linux-$arch.tar.gz\$/ {print \$2}")
-    mkdir -p "$dir" && curl -fsSL "$node_url/$file" | tar -xz -C "$dir" --strip-components=1 || die "couldn't install Node for Pi."
+    get=$(mktemp -d)
+    mkdir -p "$dir" && fetch "$node_url/$file" "$get/node.tar.gz" && tar -xzf "$get/node.tar.gz" -C "$dir" --strip-components=1 || die "couldn't install Node for Pi. Check your connection and run this again."
+    rm -r "$get"
   fi
   PATH="$dir/bin:$PATH"; export PATH
 }
@@ -164,8 +175,10 @@ linux_agents() {
       opencode) curl -fsSL https://opencode.ai/install | bash -s -- --no-modify-path && have opencode ;;
       t3) curl -fsSL https://t3.codes/install.sh | sh >/dev/null 2>&1 ;;
       codex) mkdir -p "$HOME/.local/bin"; a=codex-$(uname -m)-unknown-linux-musl
-        curl -fsSL "https://github.com/openai/codex/releases/latest/download/$a.tar.gz" | tar -xzf - -C "$HOME/.local/bin" && mv "$HOME/.local/bin/$a" "$HOME/.local/bin/codex" ;;
-    esac || die "couldn't install $agent."
+        get=$(mktemp -d)
+        fetch "https://github.com/openai/codex/releases/latest/download/$a.tar.gz" "$get/codex.tar.gz" &&
+          tar -xzf "$get/codex.tar.gz" -C "$get" && mv "$get/$a" "$HOME/.local/bin/codex" && rm -r "$get" ;;
+    esac || die "couldn't install $agent. Check your connection and run this again. It continues where it stopped."
   done
 }
 
