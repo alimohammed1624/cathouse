@@ -72,6 +72,7 @@ wait $!; sleep 1; CATHOUSE_IDLE=0 "$C" clean >/dev/null
 check "stops when idle" "$(incus list "^$p\$" -c s -f csv </dev/null)" "STOPPED"
 python3 -I "$(dirname "$0")/mock_model.py" 127.0.0.1 4655 >/dev/null 2>&1 & gw=$!; sleep 1
 cp "$HOME/.config/cathouse/env" "$W/env"; sed -i 's#^ANTHROPIC_BASE_URL=.*#ANTHROPIC_BASE_URL=http://localhost:4655#' "$W/env"
+[ -e /etc/cathouse-mac ] || # there, localhost is the Mac, which this can't reach to start one
 check "reaches a gateway at localhost" "$(CATHOUSE_ENV=$W/env $C run "$W/plain" claude -p 'RUN: echo "via-localhost"' --dangerously-skip-permissions </dev/null 2>&1)" "via-localhost"
 kill $gw
 if [ -x "$HOME/.local/share/cathouse/bin/pi-real" ]; then
