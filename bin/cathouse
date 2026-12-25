@@ -1,7 +1,7 @@
 #!/bin/bash
 # cathouse: a disposable Incus container for each coding agent session.
 #   ls,      lineup                          list the containers
-#   start,   warmup <session> [folder]       create or start one; a new one needs its project folder
+#   start,   warmup <folder>                 create or start one, without running anything in it
 #   run,     entertain <folder> [command...] run an agent or any command on a folder, in the folder's own container
 #   shell,   visit <session>                 open a shell inside it
 #   keep,    overnight <session> [off]       keep it running even when idle
@@ -44,6 +44,9 @@ GRACE=${CATHOUSE_ARCHIVE_GRACE:-60}   # seconds; archiving a chat can be undone
 IDLE=${CATHOUSE_IDLE:-1800}           # seconds without activity before a container is stopped
 MAX=${CATHOUSE_MAX_RUNNING:-3}        # containers running at once
 MAC=; [ ! -e /etc/cathouse-mac ] || MAC=/Users/$(id -un)   # the Mac's own home folder, when this runs in its Docker container
+for k in GRACE:60 IDLE:1800 MAX:3; do   # someone may have edited the file by hand
+  v=${k%%:*}; [[ ${!v} =~ ^[0-9]{1,9}$ ]] || { echo "note: the setting for $v isn't a number, so ${k#*:} is used" >&2; printf -v "$v" %s "${k#*:}"; }
+done
 RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cathouse
 umask 077; mkdir -p "$RUN"
 # With pipefail, `| grep -q` can fail on a match, by closing the pipe on a command that is still writing.
@@ -93,7 +96,7 @@ mounts_for() { # cwd container -> lines of: device, source, path in container, r
   if [ -z "$root" ] || [ ! -d "$root" ] || [[ $cwd/ != "$root"/* ]]; then root=$(scope_of "$cwd"); q config set "$2" user.cathouse.scope="$root" || return 1; fi
   # A folder session created by entertain may be reopened by name, including from the UI.
   if [ -d "$root/.git" ] && [ "${CATHOUSE_ALLOW_SHARED:-0}" != 1 ] && [ "$(thread_of "$2")" != "folder:$cwd" ]; then
-    die "this session uses the project's own checkout, which others would share. Start it in a new worktree."; return 1
+    die "this session uses the project's own checkout, which others would share. Start it in a new worktree.$([ -n "${T3CODE_THREAD_ID:-}" ] || echo " Or leave out the name:  cathouse warmup <folder>")"; return 1
   fi
   printf 'work\t%s\t%s\tfalse\n' "$root" "$root"
   printf 'gitcli\t%s\t/usr/local/bin/git\ttrue\n' "$(dirname "$BIN")/shell/git"
@@ -163,6 +166,7 @@ sync_mounts() { # container cwd
     case $dev in trees|work|git*|claude|attach|cli|codex*|pi*|opencode|opencodecli|opencodereal|env)
       [[ $want == *" $dev="* ]] || q config device remove "$n" "$dev" || return 1 ;; esac
   done
+  stat -c %d:%i "$2" >"$RUN/$n.seen"   # lets clean tell cheaply whether the folder was replaced
   [ "$known" = "$want" ] || q config set "$n" user.cathouse.mounts="${want:1:-1}" user.cathouse.cwd="$2" ${profile:+user.cathouse.profile="$profile"}
 }
 
@@ -285,7 +289,9 @@ start() { # thread-id cwd
         q rename "$old" "$n" || exit 1; exists=yes
       fi
     fi
+    made=
     if [ -z "$exists" ]; then
+      made=1
       copy_base "$n" "$1" "$cwd" || { failed "couldn't make a container for this session."; exit 1; }
       equip "$n" && sync_mounts "$n" "$cwd" && sync_gateways "$n" || { ! storage_full || die "$FULL"; q delete -f "$n" 2>/dev/null; exit 1; }
     else
@@ -302,8 +308,7 @@ start() { # thread-id cwd
     if [ "$(status_of "$n")" != RUNNING ]; then
       exec 8>"$RUN/start.lock"; flock 8
       [ "${T3CODE_THREAD_ID:-}" != "$1" ] || q config set "$n" user.cathouse.chat=true || exit 1
-      alone "$n" || exit 1
-      make_room || exit 1
+      alone "$n" && make_room || { [ -z "$made" ] || q delete -f "$n"; exit 1; }
       q start "$n" 2>/dev/null || { sleep 3; q start "$n"; } || {
         q stop -f "$n" 2>/dev/null
         failed "this session's container couldn't start. A fresh one may help:  cathouse freshenup $n"; exit 1; }   # Incus may still be starting after a reboot
@@ -340,23 +345,28 @@ run_in() { # thread-id cwd cmd...
 clean() {
   local n tid
   [ ! -e "$DB" ] || sqlite3 -readonly -cmd '.timeout 2000' "$DB" 'select count(*) from orchestration_v2_projection_threads' >/dev/null || { die "cannot read T3 Code's database, nothing changed"; return 1; }
-  while IFS=, read -r n tid; do
+  while IFS=, read -r n running tid; do
     [ -n "$tid" ] || continue
+    [ "$running" = RUNNING ] || [[ -e $DB && $tid != *folder:* ]] || continue   # nothing to do, and this runs every minute
     (
       exec 9>"$RUN/$n.lock"; flock -n 9 || exit 0   # in use right now
+      if [ "$running" != RUNNING ]; then
+        [ -n "$(sqlite3 -readonly -cmd '.timeout 2000' "$DB" "select 1 from orchestration_v2_projection_threads where thread_id='${tid//\'/\'\'}'
+          and (deleted_at is not null or strftime('%s','now')-strftime('%s',archived_at) >= $GRACE)")" ] || exit 0
+      fi
       state=$(chat_state "$n" "$tid") || exit 0
       read -r archived deleted idle busy <<<"$state"
       if [ "$deleted" = 1 ] || [ "$archived" -ge "$GRACE" ]; then
-        q delete -f "$n" && rm -rf "${RUN:?}/$n" && echo "$n: removed"
-      elif [ "$(status_of "$n")" = RUNNING ] && [ "$busy" = 0 ] && [ "$idle" -ge "$IDLE" ]; then
+        q delete -f "$n" && rm -rf "${RUN:?}/$n" "$RUN/$n.seen" && echo "$n: removed"
+      elif [ "$running" = RUNNING ] && [ "$busy" = 0 ] && [ "$idle" -ge "$IDLE" ]; then
         halt "$n" && echo "$n: stopped, idle for ${idle}s"
-      elif [ "$(status_of "$n")" = RUNNING ]; then
+      elif [ "$running" = RUNNING ] && [[ $tid != *folder:* ]]; then
         # T3 Code can recreate a worktree while its agent is still running.
         cwd=$(incus config get "$n" user.cathouse.cwd </dev/null)
-        [ ! -d "$cwd" ] || sync_mounts "$n" "$cwd" 2>/dev/null   # it may just be stopping
+        [ ! -d "$cwd" ] || [ "$(stat -c %d:%i "$cwd")" = "$(cat "$RUN/$n.seen" 2>/dev/null)" ] || sync_mounts "$n" "$cwd" 2>/dev/null   # it may just be stopping
       fi
     ) || true
-  done < <(incus list '^cathouse-[0-9a-f]{12}$' -c n,user.cathouse.thread -f csv </dev/null)
+  done < <(incus list '^cathouse-[0-9a-f]{12}$' -c n,s,user.cathouse.thread -f csv </dev/null)
 }
 
 folder_of() { # session -> the project folder it was started with
@@ -425,14 +435,19 @@ case ${1:-} in
   ls|lineup) lineup ;;
   start|warmup)
     [ -n "${2:-}" ] || bad "which session? Give it a name and a project folder."
-    if [ -n "${3:-}" ]; then start "$2" "$3"; else n=$(session "$2") || { echo "  To make one, give its project folder too:  cathouse warmup $2 <folder>" >&2; exit 1; }; cwd=$(folder_of "$n"); start "$(thread_of "$n")" "$cwd"; fi ;;
+    if [ -n "${3:-}" ]; then start "$2" "$3"
+    elif [ -d "$2" ]; then cwd=$(folder "$2"); CATHOUSE_ALLOW_SHARED=1 start "folder:$cwd" "$cwd"   # the one entertain uses
+    else
+      n=$(session "$2") || { echo "  To make one, give its project folder:  cathouse warmup <folder>" >&2; exit 1; }
+      cwd=$(folder_of "$n"); start "$(thread_of "$n")" "$cwd"
+    fi ;;
   shell|visit) n=$(session "${2:-}"); cwd=$(folder_of "$n"); tid=$(thread_of "$n"); run_in "$tid" "$cwd" /bin/bash ;;
   keep|overnight)
     case ${3:-on} in on) on=true ;; off) on=false ;; *) bad "that's either on or off." ;; esac
     n=$(session "${2:-}"); q config set "$n" user.cathouse.keep="$on" ;;
   stop|lightsout) n=$(session "${2:-}"); halt "$n" ;;
   fresh|freshenup) n=$(session "${2:-}"); refresh "$n" ;;
-  rm|checkout) n=$(session "${2:-}"); exec 9>"$RUN/$n.lock"; flock 9; q delete -f "$n"; rm -rf "${RUN:?}/$n" ;;
+  rm|checkout) n=$(session "${2:-}"); exec 9>"$RUN/$n.lock"; flock 9; q delete -f "$n"; rm -rf "${RUN:?}/$n" "$RUN/$n.seen" ;;
   clean|housekeeping) clean ;;
   name) [ -n "${2:-}" ] || bad "which session?"; name_of "$2"; echo ;;
   exec) shift; [ $# -gt 2 ] || bad "exec needs a session, a folder and a command."; run_in "$@" ;;

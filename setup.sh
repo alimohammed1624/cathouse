@@ -106,6 +106,7 @@ E
 fi
 
 # Its snapshots are made last, so without one it's left over from an install that was interrupted. Sessions are copies, and don't need it.
+[ "${CATHOUSE_FRESH_BASE:-0}" != 1 ] || incus delete -f cathouse-base </dev/null >/dev/null 2>&1 || true
 if ! incus snapshot list cathouse-base -c n -f csv </dev/null 2>/dev/null | grep -x ready >/dev/null; then
   incus delete -f cathouse-base </dev/null >/dev/null 2>&1 || true
   echo "cathouse: Building the base container. This can take a few minutes."

@@ -138,9 +138,14 @@ check "until it gets a fresh container" "$($C run "$W/dots/one" cat "$W/dots/two
 mkdir -p "$W/fake/.config/cathouse" "$W/fake/.config/nvim"; git -C "$W/fake/.config" init -q; echo key >"$W/fake/.config/cathouse/env"
 check "a private folder that's a repository isn't shared from inside" "$(HOME=$W/fake CATHOUSE_ENV=$HOME/.config/cathouse/env $C run "$W/fake/.config/nvim" ls "$W/fake/.config/cathouse" </dev/null 2>&1)" "No such file"
 "$C" rm "$W/fake/.config/nvim"
+check "warmup starts a Git project's first session" "$($C warmup "$W/one" 2>&1; $C lineup | grep -c "/one$")" "$($C name "folder:$W/one")
+1"
+"$C" rm "$W/one"
 mkdir "$W/notes"; "$C" warmup "n1$X" "$W/notes" >/dev/null
 check "named sessions can't share files either" "$($C warmup "n2$X" "$W/notes" 2>&1)" "another session is already open on these files"
-"$C" rm "n1$X"; "$C" rm "n2$X" 2>/dev/null
+check "and a refused one leaves nothing behind" "$($C lineup | grep -c /notes)" "1"
+"$C" rm "n1$X"
+check "survives a limit that isn't a number" "$(CATHOUSE_MAX_RUNNING=abc $C run "$W/plain" echo went-on </dev/null 2>&1)" "went-on"
 check "won't share the whole home folder" "$($C run "$HOME" true </dev/null 2>&1)" "whole home folder"
 mkdir "$W/bin"; printf '#!/bin/sh\ncase "$*" in "list ^cathouse"*"-c s -f csv") echo no >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/bin/incus"; chmod +x "$W/bin/incus"
 $C run "$W/plain" sudo touch /opt/precious </dev/null

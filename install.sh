@@ -9,6 +9,7 @@
 #   CATHOUSE_POOL=15GiB   the most disk that containers can use together (only when Incus isn't set up yet)
 #   CATHOUSE_T3=PATH      the T3 Code command to run (default: ~/.local/bin/t3)
 #   CATHOUSE_REF=main     branch, tag or commit to install
+#   CATHOUSE_FRESH_BASE=1 rebuild the base container, so new sessions start with up-to-date packages
 #
 # Running it again upgrades an existing install.
 set -eu
@@ -168,7 +169,7 @@ mac() {
   if [ "$tty" = -it ]; then exec 3</dev/tty; else exec 3</dev/null; fi
   docker exec $tty -u "$user" -e XDG_RUNTIME_DIR="/run/user/$(id -u)" -e HOME="/home/$user" -e USER="$user" -e LANG=C.UTF-8 \
     -e CATHOUSE_ON_MAC=1 -e CATHOUSE_AGENTS="$agents" -e CATHOUSE_BIND=0.0.0.0 -e CATHOUSE_PORTS="$MAC_PORTS" \
-    -e CATHOUSE_YES="${CATHOUSE_YES:-0}" -e CATHOUSE_POOL="${CATHOUSE_POOL:-15GiB}" cathouse sh /opt/cathouse/install.sh <&3
+    -e CATHOUSE_YES="${CATHOUSE_YES:-0}" -e CATHOUSE_FRESH_BASE="${CATHOUSE_FRESH_BASE:-0}" -e CATHOUSE_POOL="${CATHOUSE_POOL:-15GiB}" cathouse sh /opt/cathouse/install.sh <&3
   mkdir -p "$HOME/.local/bin"; cp "$src/mac/cathouse" "$HOME/.local/bin/cathouse"; chmod +x "$HOME/.local/bin/cathouse"
   case ":$PATH_BEFORE:" in *":$HOME/.local/bin:"*) ;; *) say "Add ~/.local/bin to your PATH to use the cathouse command." ;; esac
 }

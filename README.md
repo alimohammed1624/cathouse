@@ -107,6 +107,7 @@ Claude Code or Codex, because the providers don't allow that.
 | `CATHOUSE_POOL=30GiB` | Let containers use more disk in total. Only applies when Incus isn't set up yet. |
 | `CATHOUSE_T3=/path/to/t3` | Use a different T3 Code version from your usual one |
 | `CATHOUSE_REF=main` | Install a specific branch, tag or commit |
+| `CATHOUSE_FRESH_BASE=1` | Give new sessions up-to-date packages. Upgrading doesn't do that by itself. |
 
 Put them before `sh`, on the right of the pipe. To read the script before running it:
 
@@ -185,6 +186,7 @@ running command, a preview in use or an `overnight` keeps one going.
 <br>
 
 - Sessions in the same project share its Git branches and settings, as Git worktrees normally do.
+- Repositories made with `git clone --shared` don't work in a session, because their files are elsewhere.
 - On a Mac, Docker Desktop needs a paid plan at larger companies.
 - On Linux, files an agent creates with `sudo` inside the project folder belong to root on your computer too.
 
@@ -217,7 +219,8 @@ chat gets its own container automatically, and they all show up as a single mach
 4. Say something. The chat gets its own Git worktree and container, and starts working.
 
 Archive or delete a chat and its container goes. A deleted chat disappears from T3 Code, but the agent's own
-transcript stays in `~/.t3-cathouse` with the others.
+transcript stays in `~/.t3-cathouse` with the others. T3 Code asks separately whether to delete the chat's
+worktree.
 
 <details>
 <summary><strong>Good to know</strong></summary>
