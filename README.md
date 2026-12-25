@@ -7,8 +7,8 @@
 | The menu | For the shy | What you get |
 | --- | --- | --- |
 | `cathouse lineup` | `ls` | See who's in tonight |
-| `cathouse hookup` | `run` | An agent and a folder, in a room of their own |
 | `cathouse turnon` | `start` | Start a container |
+| `cathouse hookup` | `run` | An agent and a folder, in a room of their own |
 | `cathouse slipinto` | `shell` | Open a shell inside it |
 | `cathouse allnighter` | `keep` | Keep it going, even when idle |
 | `cathouse pullout` | `stop` | Stop it |

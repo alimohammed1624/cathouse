@@ -1,8 +1,8 @@
 #!/bin/bash
 # cathouse: a disposable Incus container for each coding agent session.
 #   ls,      lineup                        list the containers
-#   run,     hookup <folder> [command...]  run an agent or any command on a folder, in the folder's own container
 #   start,   turnon <session> [folder]     create or start one; a new one needs its project folder
+#   run,     hookup <folder> [command...]  run an agent or any command on a folder, in the folder's own container
 #   shell,   slipinto <session>            open a shell inside it
 #   keep,    allnighter <session> [off]    keep it running even when idle
 #   stop,    pullout <session>             stop it
