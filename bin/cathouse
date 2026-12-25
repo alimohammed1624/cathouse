@@ -46,6 +46,7 @@ umask 077; mkdir -p "$RUN"
 
 # Bash ignores `set -e` inside functions called from a condition, so failures are passed up explicitly.
 die() { echo "cathouse: $*" >&2; return 1; }
+note() { echo "note: $*" >&2; }   # unlike what follows "cathouse: ", never the reason that something failed
 bad() { echo "cathouse: $*" >&2; exit 2; }   # wrong usage
 name_of() { [[ $1 =~ ^cathouse-[0-9a-f]{12}$ ]] && printf %s "$1" || printf 'cathouse-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
 q() { # incus, quietly; waits its turn if something else, such as cathouse-ports, is changing the same container
@@ -61,7 +62,7 @@ halt() { # container; asks nicely first
   [ "$(status_of "$1")" != STOPPED ] || return 0
   q stop "$1" --timeout 15 2>/dev/null || q stop -f "$1" || [ "$(status_of "$1")" = STOPPED ]
 }
-devices_of() { incus list "^$1\$" -f json </dev/null | jq -r '.[].devices | keys[]'; }   # `config device list` draws a table since Incus 7
+devices_of() { incus list "^$1\$" -f json </dev/null | jq -r '.[].devices // {} | keys[]'; }   # `config device list` draws a table since Incus 7
 status_of() { incus list "^$1\$" -c s -f csv </dev/null; }
 
 mounts_for() { # cwd container -> lines of: device, source, path in container, read-only
@@ -201,19 +202,29 @@ chat_state() { # container thread-id -> archived-seconds deleted idle-seconds bu
 
 make_room() { # stop the longest-idle container if the limit is reached
   [ -z "${CATHOUSE_EXTRA:-}" ] || return 0   # a short-lived sign-in, which doesn't count
-  local n tid a d idle busy pick best
+  local n tid a d idle busy pick best young tries=0
   while [ "$(incus list '^cathouse-[0-9a-f]{12}$' status=running -c user.cathouse.extra -f csv </dev/null | grep -vc true)" -ge "$MAX" ]; do
-    pick=''; best=-1
+    pick=''; best=-1; young=
     while IFS=, read -r n tid; do
       [ -n "$tid" ] || continue
       read -r a d idle busy < <(chat_state "$n" "$tid") || continue
+      if [ "$busy" = 0 ] && [ "$idle" -lt 5 ]; then young=1; continue; fi
       if [ "$busy" = 0 ] && [ "$idle" -gt "$best" ]; then pick=$n best=$idle; fi
     done < <(incus list '^cathouse-[0-9a-f]{12}$' status=running -c n,user.cathouse.thread -f csv </dev/null)
-    [ -n "$pick" ] || { die "$MAX sessions are already working. Wait for one to finish, or raise CATHOUSE_MAX_RUNNING."; return 1; }
+    if [ -z "$pick" ] && [ -n "$young" ] && [ $((tries += 1)) -lt 9 ]; then sleep 1; continue; fi
+    [ -n "$pick" ] || { die "$MAX sessions are already working. Wait for one to finish, or raise the limit with:  cathouse frontdesk"; return 1; }
     halt "$pick" || return 1
-    echo "cathouse: stopped $pick to make room" >&2
+    note "stopped $pick to make room"
   done
 }
+
+FULL="the storage for containers is full. Remove sessions you don't need, here or with:  cathouse frontdesk"
+storage_full() {
+  local pool; pool=$(incus list '^cathouse-base$' -f json </dev/null | jq -r '.[0].expanded_devices.root.pool')
+  incus query "/1.0/storage-pools/$pool/resources" </dev/null | jq -e '.space | .total - .used < ([.total / 20, 1073741824] | min)' >/dev/null   # btrfs runs out a little before it says so
+}
+
+failed() { ! storage_full || set -- "$FULL"; die "$1"; }   # what went wrong, unless full storage explains it
 
 # Without its DNS service a container looks healthy but reaches nothing. That's also how Linux's limit on file watchers shows up.
 networked() { # container
@@ -221,9 +232,8 @@ networked() { # container
   if [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ]; then
     halt "$1"; die "Linux's limit on file watchers is too low to run this many containers. Run the installer again to raise it."; return 1
   fi
-  incus exec "$1" -- sh -c 'head -c 8388608 /dev/zero >/var/tmp/.room && rm /var/tmp/.room' </dev/null >/dev/null 2>&1 || {
-    halt "$1"; die "the storage for containers is full. Remove sessions you don't need with:  cathouse checkout <session>"; return 1; }
-  echo "cathouse: $1 has no network yet" >&2
+  ! storage_full || { halt "$1"; die "$FULL"; return 1; }
+  note "$1 has no network yet"
 }
 
 start() { # thread-id cwd
@@ -243,7 +253,7 @@ start() { # thread-id cwd
       fi
     fi
     if [ -z "$exists" ]; then
-      copy_base "$n" "$1" "$cwd" || exit 1
+      copy_base "$n" "$1" "$cwd" || { failed "couldn't make a container for this session."; exit 1; }
       equip "$n" && sync_mounts "$n" "$cwd" && sync_gateways "$n" || { q delete -f "$n" 2>/dev/null; exit 1; }
     else
       # Claude and Codex get different folders from Pi and OpenCode, so they can't use one container at the same time.
@@ -259,7 +269,9 @@ start() { # thread-id cwd
     if [ "$(status_of "$n")" != RUNNING ]; then
       exec 8>"$RUN/start.lock"; flock 8
       make_room || exit 1
-      q start "$n" 2>/dev/null || { sleep 3; q start "$n"; } || { q stop -f "$n" 2>/dev/null; exit 1; }   # Incus may still be starting after a reboot
+      q start "$n" 2>/dev/null || { sleep 3; q start "$n"; } || {
+        q stop -f "$n" 2>/dev/null
+        failed "this session's container couldn't start. A fresh one may help:  cathouse freshenup $n"; exit 1; }   # Incus may still be starting after a reboot
       networked "$n" || exit 1
     fi
     identify "$n" "$cwd" || true
@@ -306,7 +318,7 @@ clean() {
       elif [ "$(status_of "$n")" = RUNNING ]; then
         # T3 Code can recreate a worktree while its agent is still running.
         cwd=$(incus config get "$n" user.cathouse.cwd </dev/null)
-        [ ! -d "$cwd" ] || sync_mounts "$n" "$cwd"
+        [ ! -d "$cwd" ] || sync_mounts "$n" "$cwd" 2>/dev/null   # it may just be stopping
       fi
     ) || true
   done < <(incus list '^cathouse-[0-9a-f]{12}$' -c n,user.cathouse.thread -f csv </dev/null)

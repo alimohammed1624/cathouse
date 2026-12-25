@@ -271,6 +271,7 @@ main() {
       ask "Go ahead? [y/N] "
       case $REPLY in y|Y|yes|Yes) ;; *) die "nothing was changed." ;; esac
     fi
+    [ -z "$packages" ] || echo "  Downloading and installing packages can take some minutes on a slow connection."
     say "Setting up the system..."
     sudo sh -c "$prepare_system" cathouse "$(id -un)" "${CATHOUSE_POOL:-15GiB}" "$packages"
   fi

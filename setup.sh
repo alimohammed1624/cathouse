@@ -88,10 +88,10 @@ fi
 if [ ! -f "$ENVFILE" ]; then
   (umask 077; cat >"$ENVFILE" <<E
 # How agents reach the model. Use a key you can revoke: every container can read it.
-#ANTHROPIC_BASE_URL=http://10.0.0.1:8317
+# The front desk (cathouse frontdesk) changes all of this for you. These are for your own router or proxy:
+#ANTHROPIC_BASE_URL=http://localhost:8317
 #ANTHROPIC_AUTH_TOKEN=
-# Codex through CLIProxyAPI (use the address reachable from containers).
-#CATHOUSE_CODEX_URL=http://10.0.0.1:8317/v1
+#CATHOUSE_CODEX_URL=http://localhost:8317/v1
 #CATHOUSE_CODEX_KEY=
 # Limits for each container.
 CATHOUSE_CPU=2

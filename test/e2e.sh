@@ -11,7 +11,7 @@ say() { timeout 60 t3 thread send --base-dir "$B" "$1" "$2" --wait --json </dev/
 state() { incus list "^$($C name "$1")\$" -c s -f csv </dev/null; }
 tree() { git -C "$W/repo" worktree list --porcelain | sed -n "s/^worktree //p" | grep -- "-$1-\|/$1-"; }
 cleanup() { for t in "${T1:-}" "${T2:-}" "${T3:-}" "${T4:-}" "e2e-int-$X" "e2e-multi-$X" "e2e-bad-$X"; do [ -z "$t" ] || "$C" rm "$t" >/dev/null 2>&1 & done; wait; }
-trap cleanup EXIT
+trap 'cleanup; rm -rf "${W:?}"' EXIT
 
 mkdir "$W/repo"; git -C "$W/repo" init -q -b main; git -C "$W/repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
 t3 project add --base-dir "$B" "$W/repo" </dev/null >/dev/null
@@ -118,6 +118,21 @@ $C run "$W/plain" sudo touch /opt/precious </dev/null
 check "a failed lookup is an error" "$(PATH=$W/bin:$PATH $C run "$W/plain" true </dev/null 2>&1)" "couldn't look this session up"
 check "and deletes nothing" "$($C run "$W/plain" ls /opt/precious </dev/null 2>&1)" "/opt/precious"
 
+# A full pool shows up as all sorts of errors, so this stands in for one.
+cat >"$W/bin/incus" <<E
+#!/bin/sh
+case "\$*" in
+  "start cathouse-"*|"copy cathouse-base"*) echo "Error: Failed to create credentials directory" >&2; exit 1 ;;
+  "query /1.0/storage-pools/"*) echo "{\\"space\\":{\\"total\\":16106127360,\\"used\\":\${POOL_USED:-15636365312}}}"; exit ;;
+esac
+exec $(command -v incus) "\$@"
+E
+chmod +x "$W/bin/incus"; "$C" stop "$W/plain"; mkdir "$W/newcomer"
+check "full storage is the reason given when reopening" "$(PATH=$W/bin:$PATH $C run "$W/plain" true </dev/null 2>&1 | grep '^cathouse: ' | tail -1)" "the storage for containers is full"
+check "and for a new session" "$(PATH=$W/bin:$PATH $C run "$W/newcomer" true </dev/null 2>&1 | grep '^cathouse: ' | tail -1)" "the storage for containers is full"
+check "but not when there's room" "$(POOL_USED=1071489024 PATH=$W/bin:$PATH $C run "$W/plain" true </dev/null 2>&1 | grep '^cathouse: ' | tail -1)" "couldn't start"
+check "and nothing was lost" "$($C run "$W/plain" ls /opt/precious </dev/null 2>&1)" "/opt/precious"
+
 # A fresh container only replaces the old one once it runs, and keeps its settings.
 mkdir "$W/keeper"; k=$($C name "folder:$W/keeper"); $C run "$W/keeper" sudo touch /opt/mine </dev/null; "$C" overnight "$k"
 mv "$W/keeper" "$W/moved"
@@ -176,7 +191,7 @@ E
 S=$(date '+%F %T'); $C run "$W/stream" sh -c 'setsid python3 s.py >/dev/null 2>&1 & sleep 1' </dev/null
 for _ in {1..20}; do u=$(journalctl --user -u cathouse-ports -o cat --no-pager --since "$S" | sed -n "s/.*port 4322 is at //p" | tail -1); [ -n "$u" ] && break; sleep .5; done
 check "lineup shows where a dev server is" "$($C lineup | grep /stream)" "${u#http://}"
-curl -sN -m 14 "$u" >/dev/null & sleep 9; CATHOUSE_IDLE=6 "$C" clean >/dev/null
+curl -sN -m 14 --retry 5 --retry-delay 1 --retry-connrefused "$u" >/dev/null & sleep 9; CATHOUSE_IDLE=6 "$C" clean >/dev/null
 check "a preview that's still streaming isn't idle" "$($C lineup | grep /stream)" "running"
 wait $!; "$C" rm "$W/stream"
 check "history stays put, whatever the caller's own Claude folder" "$(CLAUDE_CONFIG_DIR=$W/other $C run "$W/plain" sh -c 'echo $CLAUDE_CONFIG_DIR; ls -d '"$W/other" </dev/null 2>&1)" "$B/claude
@@ -255,7 +270,7 @@ T1= T2=full-a-$X T3=full-b-$X T4=full-c-$X
 for t in "$T2" "$T3" "$T4"; do
   "$C" start "$t" "$W/plain" >/dev/null && "$C" overnight "$t"
 done
-full="cathouse: 3 sessions are already working. Wait for one to finish, or raise CATHOUSE_MAX_RUNNING."
+full="cathouse: 3 sessions are already working. Wait for one to finish, or raise the limit with:  cathouse frontdesk"
 for agent in claudeAgent codex pi opencode; do
   [ "$agent" = claudeAgent ] || [ -x "${C%/*}/$agent-real" ] || continue
   case $agent in
