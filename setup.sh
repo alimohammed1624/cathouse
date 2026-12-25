@@ -59,8 +59,8 @@ E
 fi
 
 if ! incus info cathouse-base </dev/null >/dev/null 2>&1; then
-  echo "Building the base container..."
-  incus launch "$IMAGE" cathouse-base -c security.nesting=true -c boot.autostart=false </dev/null >/dev/null
+  echo "cathouse: Building the base container. This can take a few minutes..."
+  incus launch -q "$IMAGE" cathouse-base -c security.nesting=true -c boot.autostart=false </dev/null >/dev/null
   trap 'echo "Base container failed; removing it." >&2; incus delete -f cathouse-base </dev/null' ERR
   for _ in $(seq 1 60); do incus exec cathouse-base -- getent hosts archive.ubuntu.com </dev/null >/dev/null 2>&1 && break; sleep 1; done
   incus exec cathouse-base --env U="$(id -un)" --env N="$(id -u)" --env H="$HOME" --env DEBIAN_FRONTEND=noninteractive -- bash -ec '
@@ -140,4 +140,3 @@ WantedBy=timers.target
 E
 systemctl --user daemon-reload
 systemctl --user enable -q --now cathouse-clean.timer cathouse.service cathouse-ports.service
-echo "cathouse is installed."

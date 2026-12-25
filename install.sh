@@ -25,13 +25,13 @@ ask() { printf '%s' "$1" >/dev/tty; IFS= read -r REPLY </dev/tty || REPLY=; }
 prepare_system='
 set -eu
 user=$1 pool=$2 packages=$3
-export DEBIAN_FRONTEND=noninteractive
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 if [ -n "$packages" ]; then
-  apt-get update -qq </dev/null
-  apt-get install -y -qq --no-install-recommends $packages </dev/null >/dev/null
+  log=$(mktemp)
+  { apt-get update -qq && apt-get install -y -qq --no-install-recommends $packages; } </dev/null >"$log" 2>&1 || { tail -n 20 "$log" >&2; exit 1; }
 fi
 systemctl start incus.socket incus.service
-if [ -z "$(incus storage list -f csv </dev/null)" ]; then
+if [ -z "$(incus storage list -f csv </dev/null 2>/dev/null)" ]; then
   incus admin init --preseed <<P
 storage_pools:
 - name: cathouse
@@ -101,6 +101,7 @@ main() {
       ask "Go ahead? [y/N] "
       case $REPLY in y|Y|yes|Yes) ;; *) die "nothing was changed." ;; esac
     fi
+    say "Setting up the system..."
     sudo sh -c "$prepare_system" cathouse "$(id -un)" "${CATHOUSE_POOL:-15GiB}" "$packages"
   fi
 

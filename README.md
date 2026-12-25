@@ -1,113 +1,212 @@
-# cathouse
+<h1 align="center">cathouse</h1>
 
-**A house of ill repute for well-behaved agents.**
+<p align="center"><strong>A house of ill repute for well-behaved agents.</strong></p>
 
-Gives every [T3 Code](https://github.com/pingdotgg/t3code) chat its own container, while T3 Code still shows a single machine.
+<p align="center">Every <a href="https://github.com/pingdotgg/t3code">T3 Code</a> chat gets a room of its own. When it's over, the room is gone, but the chat remembers everything.</p>
 
-- A new chat creates an [Incus](https://linuxcontainers.org/incus/) container. Archiving or deleting the chat removes it.
-- Each chat has its own ports, processes, packages, databases and Docker.
-- Chat history stays outside the containers, so you can restore an old chat and carry on in a fresh one.
+<p align="center">
+  <img alt="Status: early prototype" src="https://img.shields.io/badge/status-early%20prototype-e0a800?style=flat-square">
+  <img alt="Platform: Ubuntu" src="https://img.shields.io/badge/platform-Ubuntu-informational?style=flat-square">
+  <img alt="Agents: Claude and Codex" src="https://img.shields.io/badge/agents-Claude%20%7C%20Codex-8a5cf6?style=flat-square">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3d7b46?style=flat-square"></a>
+</p>
 
-**Status: early prototype.** It has been tested in one Ubuntu 26.04 virtual machine with T3 Code 0.1.17, Incus 6.0.5, Claude Code 2.1.358, Codex CLI 0.180.0 and a stand-in model server. It has not been used for real work yet.
+<p align="center">
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="#the-menu">The menu</a> ·
+  <a href="#first-night">First night</a> ·
+  <a href="#the-morning-after">The morning after</a> ·
+  <a href="#house-rules">House rules</a> ·
+  <a href="#behind-the-curtain">Behind the curtain</a>
+</p>
 
-## How it works
+> [!NOTE]
+> **Unofficial.** cathouse is not affiliated with T3 Code or its makers. Report cathouse problems
+> here, not upstream.
 
-A second, unmodified T3 Code server runs next to your normal one. The wrappers send each chat's work into its container.
+## What it is
 
-| File | What it does |
-|---|---|
-| `bin/claude` | T3 Code runs this as its Claude binary. It starts the real one inside the chat's container. |
-| `bin/codex` | Routes T3 Code's shared app-server connection to a separate Codex app-server in each chat's container. |
-| `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
-| `bin/cathouse` | Creates, starts, stops and removes containers. |
-| `bin/cathouse-ports` | Makes dev servers inside containers show up in T3 Code, under the right chat. |
-| `install.sh` | Prepares the system, then runs `setup.sh`. |
-| `setup.sh` | Builds the base container and sets up the services. |
-| `test/e2e.sh` | Checks all of this on a disposable machine, using a stand-in model. |
+cathouse runs each T3 Code chat in its own [Incus](https://linuxcontainers.org/incus/) container,
+while T3 Code still shows a single machine.
 
-Codex starts and resumes threads with a T3 Code chat ID in the shell configuration. The wrapper uses that ID to start the right container, then routes turns, approvals and interrupts by Codex thread ID. Only provider discovery and history management can use the local app-server. If check-in fails, the turn fails. After a container disappears, the next turn resumes from `~/.t3-cathouse/codex`.
+- **No sharing.** Each chat has its own ports, processes, packages, databases and Docker. Two chats
+  can both use port 3000.
+- **No clean-up.** Start a chat and its container appears. Archive the chat and it's removed.
+- **No hard feelings.** History lives outside the containers, so you can reopen an old chat and carry
+  on in a fresh one.
+- **No new app to learn.** You do everything in T3 Code, which stays unmodified.
 
-Each chat uses T3 Code's own Git worktree for it as the project folder. Other chats' worktrees are visible but read-only, because `git worktree prune` would otherwise unregister them.
+## The menu
 
-Containers are copies of one base container on copy-on-write storage, so a new one is quick to create and starts out using little disk.
+You won't need these day to day, but they're there when you want them.
+
+| Command | For the shy | What it does |
+| --- | --- | --- |
+| `cathouse lineup` | `ls` | Shows who's in tonight |
+| `cathouse turnon <chat> [folder]` | `start` | Starts a chat's container |
+| `cathouse slipinto <chat>` | `shell` | Opens a shell inside it |
+| `cathouse allnighter <chat> [off]` | `keep` | Keeps it going, even when idle |
+| `cathouse pullout <chat>` | `stop` | Stops it |
+| `cathouse roundtwo <chat>` | `fresh` | Same chat, fresh container |
+| `cathouse kickout <chat>` | `rm` | Removes the container and keeps the chat |
+| `cathouse changethesheets` | `clean` | Cleans up. Runs by itself every minute. |
+
+`<chat>` is a name from `cathouse lineup`, or a T3 Code thread ID.
 
 ## Install
 
-You need Ubuntu with Incus set up on a btrfs or zfs storage pool, plus `t3`, `claude`, `git`, `jq`, `python3` and `sqlite3`. Your user must be in the `incus-admin` group, which is equivalent to root access.
+You need Ubuntu, [T3 Code](https://github.com/pingdotgg/t3code) 0.1.17 or newer as the `t3` command,
+and [Claude Code](https://code.claude.com/docs). Codex is optional; install it first if you want it.
 
 ```sh
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/alimohammed1624/cathouse/main/install.sh | sh
 ```
 
-Codex is optional. Install the official Linux CLI before running the installer, or rerun it after installing or upgrading Codex. With Codex installed, cathouse adds AppArmor, bubblewrap and zsh to the image for new containers. Existing containers keep their packages.
+The installer lists any system changes and asks before using sudo. It then asks for your
+[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) address and key, and finishes with a
+link that connects T3 Code. Run it again to upgrade.
 
-Put your model address and key in `~/.config/cathouse/env`. For Codex, use the CLIProxyAPI Responses API base URL reachable from inside a container, including `/v1`. Replace the example address with your bridge address and fill in the key.
+<details>
+<summary><strong>What it changes on your computer</strong></summary>
+
+<br>
+
+- Installs Incus and a few small tools, if they're missing.
+- Sets up Incus, if it isn't already, with up to 15 GB of disk for containers.
+- Adds you to the `incus-admin` group, which is **equivalent to root access**.
+- Keeps your user services running after you log out.
+- Adds a firewall rule if you use Docker or ufw, so containers can get online.
+- Runs a second T3 Code server on port 3780, next to your normal one. Its data is in
+  `~/.t3-cathouse`.
+
+</details>
+
+<details>
+<summary><strong>Installer options and reading the script first</strong></summary>
+
+<br>
+
+| Variable | Effect |
+| --- | --- |
+| `CATHOUSE_YES=1` | Don't ask any questions |
+| `CATHOUSE_POOL=30GiB` | Let containers use more disk in total. Only applies when Incus isn't set up yet. |
+| `CATHOUSE_T3=/path/to/t3` | Use a different T3 Code version from your usual one |
+| `CATHOUSE_REF=main` | Install a specific branch, tag or commit |
+
+Put them before `sh`, on the right of the pipe. To read the script before running it:
 
 ```sh
-CATHOUSE_CODEX_URL=http://10.0.0.1:8317/v1
-CATHOUSE_CODEX_KEY=
+curl -fsSL https://raw.githubusercontent.com/alimohammed1624/cathouse/main/install.sh -o install.sh
+less install.sh
+sh install.sh
 ```
 
-Restart and connect using the commands below.
+</details>
 
-```sh
-systemctl --user restart cathouse
-t3 project add --base-dir ~/.t3-cathouse /path/to/repo
-t3 pair --base-dir ~/.t3-cathouse
-```
+<details>
+<summary><strong>Uninstall</strong></summary>
 
-The `cathouse` command is there if you want it, but everyday use happens in T3 Code. To clone a repo and start working, press **Ctrl+K** and choose **Add project → Git URL**.
+<br>
 
-| Command | Plain version | What it does |
-|---|---|---|
-| `cathouse lineup` | `ls` | Lists the containers |
-| `cathouse turnon <chat> [folder]` | `start` | Creates or starts one |
-| `cathouse slipinto <chat>` | `shell` | Opens a shell inside it |
-| `cathouse allnighter <chat> [off]` | `keep` | Keeps it running even when idle |
-| `cathouse pullout <chat>` | `stop` | Stops it |
-| `cathouse roundtwo <chat>` | `fresh` | Same chat, fresh container |
-| `cathouse kickout <chat>` | `rm` | Removes it, but keeps the chat |
-| `cathouse changethesheets` | `clean` | Cleans up. This runs every minute by itself. |
-
-`<chat>` is a container name from `cathouse lineup`, or a T3 Code thread ID.
-
-To keep it running after you log out, run `sudo loginctl enable-linger $USER`.
-
-## What is kept
-
-| | Container stopped | Chat archived | Chat deleted |
-|---|---|---|---|
-| Chat history | Kept | Kept | Removed by T3 Code |
-| Packages, databases and files outside the project | Kept | **Lost** | **Lost** |
-
-Project files live in a Git worktree outside the container. T3 Code manages those, so push anything you care about.
-
-Containers stop after 30 minutes without chat activity and start again with the next message. An open terminal or a preview in use keeps one running.
-
-By default, each container gets 2 CPUs, 2 GB of memory and 10 GB of disk, and three can run at once. At that limit, the longest-idle one is stopped to make room. You can change all of this in `~/.config/cathouse/env`.
-
-## Limits
-
-- Use the Codex and Claude providers set up by the installer. Custom provider instances can bypass cathouse. Codex features that call `codex exec` outside a chat, such as automatic title generation, are disabled.
-- Codex routing depends on T3 Code sending `shell_environment_policy.set.T3CODE_THREAD_ID` and on the Codex app-server protocol. Run `test/e2e.sh` on a disposable installation with both providers pointed at `test/mock_model.py` after updates.
-- Chats must use worktrees, which the installer makes the default. A chat set to use the project's current checkout is refused.
-- Chats in the same project share its Git branches and settings, as T3 Code worktrees normally do.
-- Files an agent creates with `sudo` inside the project folder belong to root on your computer too.
-- GitHub logins are not passed into containers. Push from T3 Code's Git menu instead.
-- If two chats use the same port, the second one gets the next free number on your computer. T3 Code shows the right one for each chat, but an agent will still mention its own number.
-- T3 Code's file viewer, Git actions and browser run outside the containers.
-- Cleanup reads T3 Code's internal database without changing it. A T3 Code update could break that.
-- This keeps chats out of each other's way. It is not a security boundary: every container can read the model key, the project's Git data and the shared Claude and Codex settings and history.
-
-## Remove
-
-This deletes the chats' containers and the services, but keeps chat history in `~/.t3-cathouse`:
+This removes the services and every chat's container. Your chat history stays in `~/.t3-cathouse`.
 
 ```sh
 systemctl --user disable --now cathouse cathouse-ports cathouse-clean.timer
 incus list '^cathouse-' -c n -f csv | xargs -r -n1 incus delete -f
 ```
 
+</details>
+
+## First night
+
+1. In T3 Code, open **Settings → Environments → Add environment** and paste the link from the
+   installer. A new machine appears.
+2. Press **Ctrl+K**, choose **Add project → Git URL** and paste a repo's address.
+3. Say something. The chat gets its own Git worktree and container, and starts working.
+
+Dev servers show up in T3 Code under the chat that started them. If two chats use the same port, the
+second gets the next free number, so go by what T3 Code shows rather than what the agent says.
+
+## The morning after
+
+| | Container stopped | Chat archived | Chat deleted |
+| --- | --- | --- | --- |
+| Chat history | Kept | Kept | Gone |
+| Packages, databases and files outside the project | Kept | **Gone** | **Gone** |
+
+Project files live in a Git worktree outside the container, managed by T3 Code. Push anything you
+care about.
+
+Containers stop after 30 idle minutes and start again with your next message. An open terminal, a
+preview in use or an `allnighter` keeps one going.
+
+## House rules
+
+- **Three at a time.** Each container gets up to 2 CPUs, 2 GB of memory and 10 GB of disk. When the
+  house is full, the longest-idle one is stopped to make room. Change this in
+  `~/.config/cathouse/env`, then run `systemctl --user restart cathouse`.
+- **Everyone gets their own worktree.** A chat set to use the project's current checkout is refused.
+- **Push from T3 Code.** Your GitHub login isn't passed into containers, so use T3 Code's Git menu.
+- **Thin walls.** This keeps chats out of each other's way, but it is **not a security boundary**.
+  Every container can read your model key, the project's Git data and the shared agent history. Use a
+  key you can revoke.
+
+<details>
+<summary><strong>The fine print</strong></summary>
+
+<br>
+
+- Use the Claude and Codex providers the installer sets up. Ones you add yourself can bypass cathouse.
+- Codex chats don't get automatic titles.
+- Chats in the same project share its Git branches and settings, as T3 Code worktrees normally do.
+- Files an agent creates with `sudo` inside the project folder belong to root on your computer too.
+- T3 Code's file viewer, Git actions and browser run outside the containers.
+- Cleanup reads T3 Code's internal database, and Codex support relies on how T3 Code and Codex talk
+  to each other. An update to either could break them.
+
+</details>
+
+## Behind the curtain
+
+A second, unmodified T3 Code server runs next to your normal one, and small wrappers send each chat's
+work into its container.
+
+<details>
+<summary><strong>How it fits together</strong></summary>
+
+<br>
+
+| File | What it does |
+| --- | --- |
+| `bin/claude` | T3 Code runs this as Claude. It starts the real one inside the chat's container. |
+| `bin/codex` | T3 Code shares one Codex connection between chats. This routes each chat to its own Codex, inside its container. |
+| `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
+| `bin/cathouse` | Creates, starts, stops and removes containers. |
+| `bin/cathouse-ports` | Makes dev servers inside containers show up in T3 Code, under the right chat. |
+| `install.sh` | Prepares the system, then runs `setup.sh`. |
+| `setup.sh` | Builds the base container and sets up the services. |
+
+Containers are copy-on-write copies of one base container, so a new one takes seconds and starts out
+using little disk. Other chats' worktrees are visible but read-only, because `git worktree prune`
+would otherwise unregister them.
+
+If a chat's container can't start, the chat fails with an error. It never falls back to running on
+your computer.
+
+</details>
+
+<details>
+<summary><strong>Running the tests</strong></summary>
+
+<br>
+
+`test/e2e.sh` runs real T3 Code, Claude Code and Codex against a stand-in model. It creates and
+deletes containers, so use a disposable machine with both agents pointed at `test/mock_model.py`.
+
+Tested with T3 Code 0.1.17, Claude Code 2.1.358, Codex 0.180.0 and Incus 6.0.5, on Ubuntu 26.04.
+
+</details>
+
 ## License
 
-MIT
+[MIT](LICENSE)
