@@ -14,6 +14,7 @@
 set -eu
 
 REPO=alimohammed1624/cathouse
+MAC_PORTS=3800-3849   # dev servers in sessions appear on these
 MIN_T3=0.1.17   # older versions don't tell terminals which chat they belong to
 
 say() { printf '%s\n' "cathouse: $*"; }
@@ -78,10 +79,79 @@ if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "^Status: active"; the
 fi
 '
 
+# Finds the files next to this script in a checkout, or downloads them. Sets $src.
+get_source() {
+  src=$(cd "$(dirname "$0")" && pwd)
+  if [ ! -f "$src/setup.sh" ] || [ ! -f "$src/bin/cathouse" ]; then
+    tmp=$(mktemp -d); trap 'rm -rf "${tmp:?}"' EXIT
+    curl -fsSL "https://codeload.github.com/$REPO/tar.gz/${CATHOUSE_REF:-main}" -o "$tmp/cathouse.tar.gz"
+    mkdir "$tmp/src"; tar -xzf "$tmp/cathouse.tar.gz" -C "$tmp/src" --strip-components=1; src=$tmp/src
+  fi
+}
+
+# On a Mac, everything runs in one Docker container called cathouse, and this script runs again inside it.
+mac() {
+  PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"; export PATH
+  user=$(id -un)
+  have docker || die "Docker isn't installed. Get Docker Desktop from https://docs.docker.com/desktop/setup/install/mac-install/"
+  docker info >/dev/null 2>&1 || die "Docker isn't running. Start it, then run this again."
+  if ! docker inspect cathouse >/dev/null 2>&1; then
+    say "cathouse will set up one Docker container on this Mac:"
+    echo "  - it's called cathouse, and starts whenever Docker does"
+    echo "  - it's privileged, and can read and change files in $HOME; each session only gets its own folder"
+    echo "  - sessions can use up to ${CATHOUSE_POOL:-15GiB} of disk"
+    echo "  - it uses ports 3780 and $MAC_PORTS on this Mac only"
+    if [ "${CATHOUSE_YES:-0}" != 1 ]; then
+      has_tty || die "no terminal to ask on. Set CATHOUSE_YES=1 to go ahead."
+      ask "Go ahead? [y/N] "
+      case $REPLY in y|Y|yes|Yes) ;; *) die "nothing was changed." ;; esac
+    fi
+  fi
+  get_source
+  say "Building the Linux side. This can take a few minutes..."
+  docker build -q -t cathouse --build-arg USER_NAME="$user" --build-arg USER_ID="$(id -u)" "$src/mac" >/dev/null
+  if [ "$(docker inspect -f '{{.Image}}' cathouse 2>/dev/null)" != "$(docker inspect -f '{{.Id}}' cathouse:latest)" ]; then
+    docker rm -f cathouse >/dev/null 2>&1 || true   # sessions and settings are in the volumes
+    docker run -d --name cathouse --hostname cathouse --privileged --cgroupns private --tmpfs /run --restart unless-stopped \
+      -v cathouse-incus:/var/lib/incus -v cathouse-home:"/home/$user" -v "$HOME:$HOME" \
+      -p 127.0.0.1:3780:3780 -p "127.0.0.1:$MAC_PORTS:$MAC_PORTS" cathouse >/dev/null
+  fi
+  tries=0
+  until docker exec -u "$user" -e XDG_RUNTIME_DIR="/run/user/$(id -u)" cathouse systemctl --user list-units >/dev/null 2>&1; do
+    tries=$((tries + 1)); [ "$tries" -lt 40 ] || die "the container didn't start. See:  docker logs cathouse"; sleep 1
+  done
+  agents=; ! have codex || agents=codex; { have claude || [ -z "$agents" ]; } && agents="$agents claude"; ! have t3 || agents="$agents t3"
+  tar -C "$src" -cf - bin shell setup.sh install.sh | docker exec -i cathouse sh -c 'rm -rf /opt/cathouse; mkdir /opt/cathouse; tar -C /opt/cathouse -xf -; chmod -R a+rX /opt/cathouse'
+  has_tty && [ "${CATHOUSE_YES:-0}" != 1 ] && tty=-it || tty=-i
+  if [ "$tty" = -it ]; then exec 3</dev/tty; else exec 3</dev/null; fi
+  docker exec $tty -u "$user" -e XDG_RUNTIME_DIR="/run/user/$(id -u)" -e HOME="/home/$user" -e USER="$user" -e LANG=C.UTF-8 \
+    -e CATHOUSE_ON_MAC=1 -e CATHOUSE_AGENTS="$agents" -e CATHOUSE_BIND=0.0.0.0 -e CATHOUSE_PORTS="$MAC_PORTS" \
+    -e CATHOUSE_YES="${CATHOUSE_YES:-0}" -e CATHOUSE_POOL="${CATHOUSE_POOL:-15GiB}" cathouse sh /opt/cathouse/install.sh <&3
+  mkdir -p "$HOME/.local/bin"; cp "$src/mac/cathouse" "$HOME/.local/bin/cathouse"; chmod +x "$HOME/.local/bin/cathouse"
+  case ":$PATH_BEFORE:" in *":$HOME/.local/bin:"*) ;; *) say "Add ~/.local/bin to your PATH to use the cathouse command." ;; esac
+}
+
+# Inside the Mac's container: Linux versions of the agents the Mac has.
+linux_agents() {
+  for agent in $CATHOUSE_AGENTS; do
+    ! have "$agent" || continue
+    say "Installing $agent for Linux..."
+    case $agent in
+      claude) curl -fsSL https://claude.ai/install.sh | bash >/dev/null 2>&1 ;;
+      t3) curl -fsSL https://t3.codes/install.sh | sh >/dev/null 2>&1 ;;
+      codex) mkdir -p "$HOME/.local/bin"; a=codex-$(uname -m)-unknown-linux-musl
+        curl -fsSL "https://github.com/openai/codex/releases/latest/download/$a.tar.gz" | tar -xzf - -C "$HOME/.local/bin" && mv "$HOME/.local/bin/$a" "$HOME/.local/bin/codex" ;;
+    esac || die "couldn't install $agent."
+  done
+}
+
 main() {
-  [ "$(uname -s)" = Linux ] && have apt-get && have systemctl || die "this needs Ubuntu or Debian with systemd."
+  PATH_BEFORE=$PATH
+  [ "$(uname -s)" != Darwin ] || { mac; return; }
+  [ "$(uname -s)" = Linux ] && have apt-get && have systemctl || die "this needs a Mac, or Ubuntu or Debian with systemd."
   [ "$(id -u)" != 0 ] || die "run this as your normal user. It asks for sudo when it needs it."
   PATH="$HOME/.local/bin:$PATH"; export PATH
+  [ -z "${CATHOUSE_ON_MAC:-}" ] || linux_agents
   t3=${CATHOUSE_T3:-$HOME/.local/bin/t3}
   have claude || have codex || die "install Claude Code or Codex first. For Claude Code:  curl -fsSL https://claude.ai/install.sh | bash"
   if [ -x "$t3" ]; then
@@ -96,7 +166,9 @@ main() {
   for pair in git:git jq:jq sqlite3:sqlite3 python3:python3 setfacl:acl curl:curl; do
     have "${pair%%:*}" || packages="$packages ${pair#*:}"
   done
-  if [ -n "$packages" ] || ! incus storage list -f csv </dev/null 2>/dev/null | grep -q .; then
+  if [ -n "${CATHOUSE_ON_MAC:-}" ]; then
+    incus storage list -f csv </dev/null 2>/dev/null | grep -q . || sudo sh -c "$prepare_system" cathouse "$(id -un)" "$CATHOUSE_POOL" ""
+  elif [ -n "$packages" ] || ! incus storage list -f csv </dev/null 2>/dev/null | grep -q .; then
     say "cathouse needs to change a few things on this computer, using sudo:"
     [ -z "$packages" ] || echo "  - install packages: $packages"
     echo "  - set up Incus if it isn't already, with up to ${CATHOUSE_POOL:-15GiB} of disk for containers"
@@ -112,13 +184,7 @@ main() {
     sudo sh -c "$prepare_system" cathouse "$(id -un)" "${CATHOUSE_POOL:-15GiB}" "$packages"
   fi
 
-  # Use the files next to this script in a checkout, or download them.
-  src=$(dirname "$0")
-  if [ ! -f "$src/setup.sh" ] || [ ! -f "$src/bin/cathouse" ]; then
-    tmp=$(mktemp -d); trap 'rm -rf "${tmp:?}"' EXIT
-    curl -fsSL "https://codeload.github.com/$REPO/tar.gz/${CATHOUSE_REF:-main}" -o "$tmp/cathouse.tar.gz"
-    mkdir "$tmp/src"; tar -xzf "$tmp/cathouse.tar.gz" -C "$tmp/src" --strip-components=1; src=$tmp/src
-  fi
+  get_source
   CATHOUSE_T3=$t3 bash "$src/setup.sh" </dev/null
 
   env=$HOME/.config/cathouse/env
@@ -152,7 +218,7 @@ main() {
   systemctl --user restart cathouse
 
   home=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}; tries=0
-  until link=$("$t3" pair --base-dir "$home" --ttl 1h </dev/null 2>/dev/null | grep -oE 'https?://[^ ]+/pair#[^ ]+' | head -n 1) && [ -n "$link" ]; do
+  until link=$("$t3" pair --base-dir "$home" --ttl 1h </dev/null 2>/dev/null | grep -oE 'https?://[^ ]+/pair#[^ ]+' | head -n 1 | sed "${CATHOUSE_ON_MAC:+s#//[^/]*/#//127.0.0.1:3780/#}") && [ -n "$link" ]; do
     tries=$((tries + 1)); [ "$tries" -lt 20 ] || die "the server didn't start. See:  journalctl --user -u cathouse"; sleep 1
   done
   echo

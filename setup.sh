@@ -67,7 +67,7 @@ if ! incus info cathouse-base </dev/null >/dev/null 2>&1; then
   for _ in $(seq 1 60); do incus exec cathouse-base -- getent hosts archive.ubuntu.com </dev/null >/dev/null 2>&1 && break; sleep 1; done
   incus exec cathouse-base --env U="$(id -un)" --env N="$(id -u)" --env H="$HOME" --env DEBIAN_FRONTEND=noninteractive -- bash -ec '
     old=$(id -nu "$N" 2>/dev/null || true); [ -z "$old" ] || userdel -r "$old" 2>/dev/null || true
-    mkdir -p "$(dirname "$H")"; useradd -m -d "$H" -u "$N" -s /bin/bash "$U"
+    mkdir -p "$(dirname "$H")"; useradd -m -d "$H" -u "$N" -K UID_MIN=500 -s /bin/bash "$U"
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends sudo git curl ca-certificates ripgrep python3 docker.io >/dev/null
     echo "$U ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/cathouse
