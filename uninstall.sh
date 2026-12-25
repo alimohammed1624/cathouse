@@ -29,7 +29,8 @@ KEYS="codex/shell_snapshots claude/shell-snapshots"   # agents keep a copy of th
 if [ -n "$mac" ]; then
   docker rm -f cathouse >/dev/null 2>&1 || true
   docker volume rm cathouse-incus >/dev/null 2>&1 || true
-  docker run --rm -e HISTORY="$HISTORY" -e KEYS="$KEYS" -e ALL="$history" -v cathouse-home:/home/kept -w /home/kept cathouse sh -c '
+  image=cathouse; docker image inspect cathouse >/dev/null 2>&1 || image=ubuntu:26.04   # gone already, if this ran before
+  docker run --rm -e HISTORY="$HISTORY" -e KEYS="$KEYS" -e ALL="$history" -v cathouse-home:/home/kept -w /home/kept "$image" sh -c '
     rm -rf .config/cathouse   # the saved keys go even when the history stays
     for d in $KEYS; do rm -rf ".t3-cathouse/$d"; done
     [ "$ALL" = 1 ] || exit 0
@@ -39,6 +40,8 @@ if [ -n "$mac" ]; then
     ls -A >/home/kept/.left; [ "$(cat .left)" = .left ] || { rm .left; exit 9; }' >/dev/null 2>&1 && code=0 || code=$?
   if [ "$history" = 1 ] && [ "$code" = 0 ]; then
     docker volume rm cathouse-home >/dev/null 2>&1 || true
+  elif [ "$history" = 1 ] && [ "$code" != 9 ]; then
+    say "couldn't look inside the Docker volume cathouse-home, so it was kept. Run this again to retry."
   elif [ "$history" = 1 ]; then
     say "kept the Docker volume cathouse-home, because it still holds projects or chats' working copies."
   else
