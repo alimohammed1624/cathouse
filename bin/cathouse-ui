@@ -30,6 +30,8 @@ CLI = Path(__file__).resolve().with_name("cathouse")
 PAGE = CLI.parent.parent / "ui/index.html"
 SESSION = r"cathouse-[0-9a-f]{12}"
 OPENAI = "https://api.openai.com/v1"
+ADDRESS = r"https?://[A-Za-z0-9._:/\[\]~-]{1,1024}"
+OTHERS = {"pi": "Pi", "opencode": "OpenCode"}   # these use the keys and gateways saved for the two above
 CLAUDE = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")
 CODEX = ("CATHOUSE_CODEX_URL", "CATHOUSE_CODEX_KEY", "OPENAI_API_KEY")
 # field, environment variable, default, maximum, unit
@@ -83,14 +85,19 @@ def update(keys, values):
     atomic(ENV, "".join(s + "\n" for s in kept))
 
 
+def public(address):   # hand-edited addresses may hold credentials
+    return address if address and re.fullmatch(ADDRESS, address) else None
+
+
 def model_status(env):
     token, api, address, auth = [env.get(k) for k in CLAUDE]
     url, key, _ = [env.get(k) for k in CODEX]
     claude = "gateway" if address or auth else "api" if api else "plan"
     codex = "api" if url and url.rstrip("/") == OPENAI else "gateway" if url or key else "plan"
     return {
-        "claude": {"method": claude, "set": bool(address and auth if claude == "gateway" else api or token)},
-        "codex": {"method": codex, "set": (T3_HOME / "codex/auth.json").is_file()
+        "others": [name for key, name in OTHERS.items() if CLI.with_name(key + "-real").exists()],
+        "claude": {"method": claude, "address": public(address), "set": bool(address and auth if claude == "gateway" else api or token)},
+        "codex": {"method": codex, "address": public(url), "set": (T3_HOME / "codex/auth.json").is_file()
                   if codex == "plan" else bool(url and key)},
     }
 
@@ -110,13 +117,15 @@ def save_model(data):
     if method == "gateway":
         url = data.get("url")
         try:
-            if not isinstance(url, str) or not re.fullmatch(r"https?://[A-Za-z0-9._:/\[\]~-]{1,1024}", url):
+            if not isinstance(url, str) or not re.fullmatch(ADDRESS, url):
                 raise ValueError
             parsed = urlsplit(url)
             if not parsed.hostname or parsed.port == 0:
                 raise ValueError
         except ValueError:
             raise Problem("Enter an HTTP or HTTPS gateway address without credentials, query or fragment.")
+        # Claude Code adds /v1 itself, and Codex expects it.
+        url = url.rstrip("/").removesuffix("/v1") + ("" if claude else "/v1")
     if claude:
         values = {"api": {CLAUDE[1]: key}, "plan": {CLAUDE[0]: key},
                   "gateway": {CLAUDE[2]: url, CLAUDE[3]: key}}[method]

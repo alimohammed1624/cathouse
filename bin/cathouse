@@ -93,6 +93,24 @@ sync_mounts() { # container cwd; re-attaches folders if any moved, or was delete
   q config set "$n" user.cathouse.mounts="$want" user.cathouse.cwd="$2"
 }
 
+# A gateway at localhost is this computer's, not the container's, so its port is passed through.
+sync_gateways() { # container
+  local n=$1 want="" url port host=127.0.0.1 dev
+  for url in "${ANTHROPIC_BASE_URL:-}" "${CATHOUSE_CODEX_URL:-}"; do
+    [[ $url =~ ^(https?)://(localhost|127\.0\.0\.1|\[::1\])(:([0-9]+))?(/|$) ]] || continue
+    port=${BASH_REMATCH[4]}; [ -n "$port" ] || { [ "${BASH_REMATCH[1]}" = https ] && port=443 || port=80; }
+    [[ " $want " == *" $port "* ]] || want+="${want:+ }$port"
+  done
+  [ "$(incus config get "$n" user.cathouse.gateways </dev/null)" != "$want" ] || return 0
+  for dev in $(incus config device list "$n" </dev/null); do case $dev in gateway*) q config device remove "$n" "$dev" || return 1 ;; esac; done
+  # Inside Docker on a Mac, the computer is host.docker.internal.
+  [ ! -e /etc/cathouse-mac ] || host=$(getent ahostsv4 host.docker.internal | awk '{print $1; exit}') || return 1
+  for port in $want; do
+    q config device add "$n" "gateway$port" proxy bind=instance listen="tcp:127.0.0.1:$port" connect="tcp:$host:$port" || return 1
+  done
+  q config set "$n" user.cathouse.gateways="$want"
+}
+
 create() { # container thread-id
   q copy "$BASE" "$1" -c user.cathouse.thread="$2" -c boot.autostart=false -c limits.cpu="${CATHOUSE_CPU:-2}" \
     -c limits.memory="${CATHOUSE_MEM:-2GiB}" || return 1
@@ -140,9 +158,9 @@ start() { # thread-id cwd
     exec 9>"$RUN/$n.lock"; flock 9
     mkdir -p "$RUN/$n" && touch "$RUN/$n/used" || exit 1
     if [ -z "$(status_of "$n")" ]; then
-      create "$n" "$1" && sync_mounts "$n" "$cwd" || { q delete -f "$n" 2>/dev/null; exit 1; }
+      create "$n" "$1" && sync_mounts "$n" "$cwd" && sync_gateways "$n" || { q delete -f "$n" 2>/dev/null; exit 1; }
     else
-      sync_mounts "$n" "$cwd" || exit 1
+      sync_mounts "$n" "$cwd" && sync_gateways "$n" || exit 1
     fi
     if [ "$(status_of "$n")" != RUNNING ]; then
       exec 8>"$RUN/start.lock"; flock 8

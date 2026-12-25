@@ -128,7 +128,7 @@ esac
         self.assertEqual(headers["Referrer-Policy"], "no-referrer")
 
     def test_models_and_atomic_file(self):
-        self.assertEqual(self.status()["models"]["claude"], {"method": "api", "set": True})
+        self.assertEqual(self.status()["models"]["claude"], {"method": "api", "address": None, "set": True})
         with self.env.open() as before:
             self.send(action="model", provider="claude", method="plan", key=NEW)
             self.assertIn(OLD, before.read())
@@ -140,7 +140,10 @@ esac
                 self.send(action="model", provider=provider, method=method,
                           url="https://gateway.example/v1", key=NEW)
                 models = self.status()["models"]
-                self.assertEqual(models[provider], {"method": method, "set": not
+                # Claude Code adds /v1 itself, and Codex expects it.
+                address = {"gateway": "https://gateway.example" + ("/v1" if provider == "codex" else ""),
+                           "api": "https://api.openai.com/v1" if provider == "codex" else None}.get(method)
+                self.assertEqual(models[provider], {"method": method, "address": address, "set": not
                                  (provider == "codex" and method == "plan")})
         self.assertEqual(self.env.read_text(), PRESERVE + f"CLAUDE_CODE_OAUTH_TOKEN={NEW}\n")
         self.send(action="limits", cpu=3, memory=4, disk=12, running=2, idle=45)

@@ -24,7 +24,7 @@ has_tty() { (: </dev/tty) 2>/dev/null; }
 ask() { printf '%s' "$1" >/dev/tty; IFS= read -r REPLY </dev/tty || REPLY=; }
 secret() { stty -echo </dev/tty; ask "$1"; stty echo </dev/tty; echo >/dev/tty; }
 save() { [ -z "$2" ] || printf '%s=%s\n' "$1" "$2" >>"$env"; }
-gateway() { ask "Address, such as http://192.168.1.10:8317: "; url=${REPLY%/}; url=${url%/v1}; key=; [ -z "$url" ] || { secret "Key: "; key=$REPLY; }; }
+gateway() { ask "Address, such as http://localhost:8317: "; url=${REPLY%/}; url=${url%/v1}; key=; [ -z "$url" ] || { secret "Key: "; key=$REPLY; }; }
 
 # Runs as root. Only does what's missing.
 prepare_system='

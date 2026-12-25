@@ -10,6 +10,6 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && echo "$USER_NAME ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/cathouse \
     && printf 'root:%s:1\n' "$USER_ID" | tee -a /etc/subuid >>/etc/subgid \
     && systemctl mask systemd-udevd.service systemd-udevd-kernel.socket systemd-udevd-control.socket getty.target console-getty.service \
-    && mkdir -p /var/lib/systemd/linger && touch "/var/lib/systemd/linger/$USER_NAME"
+    && touch /etc/cathouse-mac && mkdir -p /var/lib/systemd/linger && touch "/var/lib/systemd/linger/$USER_NAME"
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

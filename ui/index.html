@@ -129,6 +129,8 @@ h3{font-size:18px;letter-spacing:-.35px}
 .provider{display:flex;flex-direction:column;gap:17px}
 .provider h3{gap:10px}
 .provider p{font-size:14px}
+.others{margin-top:22px;display:grid;gap:6px}
+.others h3{font-size:17px}
 .logo{width:36px;height:36px;display:grid;place-items:center;background:var(--wash);color:var(--accent);border-radius:11px}
 .logo svg{width:24px;height:24px}
 #codex .logo{background:var(--mint);color:var(--green)}
@@ -293,6 +295,7 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
 <div class="save"><button class="solid" disabled>Save Codex access</button><button type="button" id="login" hidden>Sign in with ChatGPT</button></div>
 </form>
 </div>
+<div class="card pad others" id="others" hidden><h3></h3><p class="help"></p></div>
 <p class="sub">Saving replaces the previous method for that provider. New agent processes use the change.<span class="t3note" hidden> Restart T3 Code here to apply settings to chats.</span></p>
 </section>
 <section class="wide" id="limits" aria-labelledby="limitTitle">
@@ -414,6 +417,7 @@ async function reload() {
       showFields(form,info)
     }
   }
+  renderOthers(next.models)
   const limits=$('#limitForm')
   if(!limits.dataset.dirty) {
     for(const [name,value] of Object.entries(next.limits)) limits.elements[name].value=value
@@ -525,13 +529,23 @@ $('#pair').onclick=()=>task('Creating link…',async()=>{
   }
 })
 
+function renderOthers(models) {
+  const names=models.others.join(' and '), box=$('#others')
+  box.hidden=!names
+  const how=[['claude','Claude'],['codex','OpenAI']].filter(([id])=>models[id].set&&models[id].method!=='plan')
+    .map(([id,name])=>`${name} models through your ${models[id].method==='api'?'API key':'gateway'}`)
+  box.querySelector('h3').textContent=names
+  box.querySelector('p').innerHTML=how.length
+    ? `Use what’s saved above: ${how.join(', and ')}.`
+    : 'Can’t use plan sign-ins from Claude Code or Codex. Save an API key or gateway above, or sign in with the agent’s own command: <code>cathouse hookup ~/project '+(models.others[0]||'').toLowerCase()+'</code>'
+}
 function showFields(form,info) {
   const method=form.elements.method.value, codex=form.id==='codex'
   const plan=method==='plan', gateway=method==='gateway'
   const signed=codex && plan && info.method==='plan'
   if(codex) $('#login').hidden=!signed
   let help
-  if(gateway) help='Use a gateway such as CLIProxyAPI that the container can reach.'+(codex?' Include the /v1 path.':'')
+  if(gateway) help='Use your own router or proxy, such as CLIProxyAPI or LiteLLM. It needs '+(codex?'OpenAI’s Responses API':'Anthropic’s Messages API')+'. Addresses at localhost work.'
   else if(!plan) help=codex?'Use an OpenAI API key. API usage is billed separately from ChatGPT.':'Use an Anthropic API key. API usage is billed separately from your Claude plan.'
   else if(!codex) help='Run <code>claude setup-token</code> and paste the plan token below.'
   else help=(signed?'':'Save this method to clear your Codex key, then sign in. ')+
@@ -539,7 +553,7 @@ function showFields(form,info) {
   const placeholder=info.set&&info.method===method?'Enter a replacement':'Required'
   const name=gateway?'Gateway key':plan?'Plan token':'API key'
   form.querySelector('.fields').innerHTML=`<p class="help">${help}</p>`+
-    (gateway?`<label>Gateway address<input type="url" name="url" required maxlength="1024" placeholder="https://gateway.example${codex?'/v1':''}"></label>`:'')+
+    (gateway?`<label>Gateway address<input type="url" name="url" required maxlength="1024" placeholder="http://localhost:4000" value="${info.method==='gateway'&&info.address||''}"></label>`:'')+
     (codex&&plan?'':`<label>${name}<input type="password" name="key" autocomplete="new-password" required maxlength="4096" placeholder="${placeholder}"></label>`)
 }
 for(const form of $$('.provider')) {
