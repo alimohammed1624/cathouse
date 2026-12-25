@@ -45,7 +45,7 @@ systemctl --user daemon-reload
 if command -v incus >/dev/null 2>&1; then
   for name in $(incus list '^cathouse-(old-)?[0-9a-f]{12}$|^cathouse-base$' -c n -f csv </dev/null); do incus delete -f "$name" </dev/null; done
 fi
-rm -rf "$HOME/.local/share/cathouse" "$HOME/.config/cathouse"
+rm -rf "$HOME/.local/share/cathouse" "$HOME/.config/cathouse" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cathouse"
 rm -f "$HOME/.local/bin/cathouse"
 if [ "$history" = 1 ]; then rm -rf "$T3_HOME"; else say "agent history, sign-ins and chats stay in $T3_HOME."; fi
 if [ -e /etc/sysctl.d/60-cathouse.conf ] || [ -e /etc/systemd/system/cathouse-network.service ]; then

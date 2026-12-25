@@ -274,7 +274,8 @@ your computer.
 `test/e2e.sh` runs real T3 Code and Claude Code, plus Codex, Pi and OpenCode if installed. It creates and
 deletes containers, so use a disposable machine with both gateways pointed at `test/mock_model.py`.
 
-Tested with T3 Code 0.1.17, Claude Code 2.1.358, Codex 0.180.0, Pi 1.11.0, OpenCode 2.6.7 and Incus 6.0.5, on Ubuntu 26.04.
+Tested with T3 Code 0.1.17, Claude Code 2.1.358, Codex 0.180.0, Pi 1.11.0, OpenCode 2.6.7, on Ubuntu 26.04 with Incus 6.0.5
+and Arch Linux with Incus 7.8.
 The checks also pass on an M1 MacBook Air with 8 GB of memory, macOS 27.3 and Docker Desktop.
 In a load test with the stand-in model, a 128 GB computer ran 78 sessions at once inside a virtual machine.
 
