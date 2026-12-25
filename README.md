@@ -147,14 +147,16 @@ With none of these, OpenCode starts on its own free hosted model.
 Settings and history stay in `~/.t3-cathouse/pi` and `~/.t3-cathouse/opencode`.
 
 A folder always gets the same container. To run several agents on one project, give each its own Git
-worktree. The other commands take the same folder, or a session name from `cathouse lineup`:
+worktree, beside the project instead of inside it: two running sessions can't have the same files open.
+The other commands take the same folder, or a session name from `cathouse lineup`:
 
 ```sh
 cathouse visit ~/code/my-app
 ```
 
 If an agent starts a dev server, open it in your browser as usual. When two sessions use the same port, the
-second gets the next free one. `cathouse lineup` shows each session's addresses.
+second gets the next free one. `cathouse lineup` shows each session's addresses. This covers ports 1024 to
+32767, where dev servers normally are.
 
 ## The morning after
 
@@ -269,7 +271,8 @@ image and the `cathouse` command that passes everything through.
 
 Containers are copy-on-write copies of one base container, so a new one takes seconds and starts out
 using little disk. A session can't see a project's other worktrees, so `git worktree prune` does nothing
-inside a container: it would unregister them.
+inside a container: it would unregister them. That guards against accidents, not against an agent that's
+determined to.
 
 If a container can't start, the session fails with an error. It never falls back to running on
 your computer.

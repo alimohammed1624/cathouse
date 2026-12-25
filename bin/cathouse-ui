@@ -361,6 +361,7 @@ def login(data):
 # Fixed messages for what the command line reports, so no other output reaches the page.
 FAILURES = [
     ("already working", "The running limit is reached, and every running session is busy or kept on. Stop one, or raise the limit."),
+    ("already open on these files", "Another running session has the same files open, such as a folder inside this one. Stop that one first."),
     ("project folder", "Its project folder was moved or deleted."),
     ("no folder at", "Its project folder was moved or deleted."),
     ("storage for containers is full", "The storage for containers is full. Remove sessions you don’t need."),

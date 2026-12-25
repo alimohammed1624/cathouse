@@ -35,10 +35,10 @@ def gateways():
         url = url.rstrip("/")
         if not url or not env.get(token):
             continue
-        configured.append(address)
         if url == "https://api.openai.com/v1":
             env["OPENAI_API_KEY"] = env[token]
             continue
+        configured.append(address)
         if provider == "anthropic":
             url = url.removesuffix("/v1") + "/v1"
         request = Request(url + "/models", headers={"Authorization": "Bearer " + env[token]})
@@ -88,6 +88,24 @@ def pi_models(root):
     return {name: [m["id"] for m in p["models"]] for name, p in generated.items()}
 
 
+def direct_model():
+    """A model to start on with a provider's own API key, as provider/model."""
+    for provider, key, url, header, pattern in (
+        ("anthropic", "ANTHROPIC_API_KEY", "https://api.anthropic.com/v1/models?limit=100", "x-api-key", r"claude-sonnet-[\d-]{1,5}"),
+        ("openai", "OPENAI_API_KEY", "https://api.openai.com/v1/models", "Authorization", r"gpt-[\d.]+(-sol)?"),
+    ):
+        if not env.get(key):
+            continue
+        value = env[key] if header == "x-api-key" else "Bearer " + env[key]
+        try:
+            with urlopen(Request(url, headers={header: value, "anthropic-version": "2023-06-01"}), timeout=6) as response:
+                ids = [m["id"] for m in json.load(response)["data"] if re.fullmatch(pattern, m["id"])]
+        except (OSError, ValueError, KeyError, TypeError):
+            ids = []
+        if ids:
+            return provider + "/" + max(ids, key=lambda i: [int(n) for n in re.findall(r"\d+", i)])
+
+
 def favourite(ids):
     return max(ids, key=lambda i: ("sonnet" in i, "claude" in i, i))
 
@@ -133,12 +151,17 @@ if args != ["--version"]:
         # With nothing chosen or used before, it would start on a free model hosted by someone else.
         if not chosen:
             config.setdefault("model", f"cathouse-{provider}/" + favourite(ids))
-    if configured and not found:
-        started = not args or args[0] == "run" or args[0].startswith("-")
+    own_key = env.get("ANTHROPIC_API_KEY") or env.get("OPENAI_API_KEY")
+    started = (not args or args[0] == "run" or args[0].startswith("-")) and not given("-m", "--model", "-h", "--help", "-v")
+    if own_key and started and not chosen and "model" not in config:
+        config["model"] = direct_model() or sys.exit(
+            "cathouse: couldn't get a list of models with your API key, and OpenCode would use a free one hosted by someone else "
+            "instead. Check the key with  cathouse frontdesk  or choose a model with --model")
+    elif configured and not found and not own_key:
         logins = root / "data/opencode/auth.json"
         # T3 Code would list only those free models, until the server is started again. This way it asks again.
         serving = args[:1] == ["serve"] and not (logins.is_file() and json.loads(logins.read_text() or "{}"))
-        if serving or started and not chosen and not given("-m", "--model"):
+        if serving or started and not chosen:
             sys.exit("cathouse: your gateway gave no models, and OpenCode would use a free one hosted by someone else instead. "
                      "Check that the gateway is running, and its address and key with  cathouse frontdesk")
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)

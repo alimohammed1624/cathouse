@@ -200,6 +200,15 @@ chat_state() { # container thread-id -> archived-seconds deleted idle-seconds bu
   echo "$2 $3 $4 $5"
 }
 
+alone() { # container; two sessions never have the same files open, such as a project and a worktree inside it
+  local mine n path thread; mine=$(incus config device get "$1" work path </dev/null) || return 1
+  while IFS=$'\t' read -r n path thread; do
+    [ "$n" != "$1" ] || continue
+    case $path/ in "$mine"/*) ;; *) case $mine/ in "$path"/*) ;; *) continue ;; esac ;; esac
+    die "another session is already open on these files, in ${path/#"$HOME"/\~}. Stop it with  cathouse lightsout $n  or use a Git worktree beside the project, not inside it."; return 1
+  done < <(incus list '^cathouse-[0-9a-f]{12}$' status=running -f json </dev/null | jq -r '.[] | [.name, .devices.work.path // "-", .config["user.cathouse.thread"]] | @tsv')
+}
+
 make_room() { # stop the longest-idle container if the limit is reached
   [ -z "${CATHOUSE_EXTRA:-}" ] || return 0   # a short-lived sign-in, which doesn't count
   local n tid a d idle busy pick best young tries=0
@@ -268,6 +277,7 @@ start() { # thread-id cwd
     fi
     if [ "$(status_of "$n")" != RUNNING ]; then
       exec 8>"$RUN/start.lock"; flock 8
+      alone "$n" || exit 1
       make_room || exit 1
       q start "$n" 2>/dev/null || { sleep 3; q start "$n"; } || {
         q stop -f "$n" 2>/dev/null

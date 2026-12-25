@@ -100,6 +100,13 @@ check "a terminal session can't unregister other worktrees" "$(git -C "$W/side-b
 ## sc$X"
 check "but can make and remove its own" "$($C run "$W/side-a" sh -c 'git worktree add -q inner -b "in$$" && git worktree remove inner && echo made' </dev/null 2>&1)" "made"
 "$C" rm "$W/side-a"
+git -C "$W/repo" worktree add -q "$W/side-c/.trees/in" -b "nest$X"; mkdir "$W/side-c/part"; $C run "$W/side-c" true </dev/null
+check "a worktree inside an open project is refused" "$($C run "$W/side-c/.trees/in" true </dev/null 2>&1)" "another session is already open on these files"
+check "and so is another folder of it" "$($C run "$W/side-c/part" true </dev/null 2>&1)" "another session is already open on these files"
+"$C" lightsout "$W/side-c"
+check "until that one is stopped" "$($C run "$W/side-c/.trees/in" echo opened </dev/null 2>&1; $C run "$W/side-c" true </dev/null 2>&1)" "opened
+cathouse: another session is already open"
+for t in side-c side-c/.trees/in side-c/part; do "$C" rm "$W/$t" >/dev/null 2>&1; done
 mkdir -p "$W/home/project" "$W/home/private"; git -C "$W/home" init -q
 check "a repository in the home folder isn't shared whole" "$(HOME=$W/home $C run "$W/home/project" ls "$W/home/private" </dev/null 2>&1)" "No such file"
 "$C" rm "$W/home/project"
@@ -215,6 +222,11 @@ if [ -x "${C%/*}/opencode-real" ]; then
   check "OpenCode never falls back to a stranger's model" "$(CATHOUSE_ENV=$W/deaf CATHOUSE_CODEX_URL=http://127.0.0.1:9/v1 $C run "$W/plain" opencode run hello </dev/null 2>&1)" "your gateway gave no models"
   mkdir -p "$B/opencode/state/$p/opencode"; echo '{"recent":[{"providerID":"cathouse-anthropic","modelID":"claude-sonnet-5-6"}]}' >"$B/opencode/state/$p/opencode/model.json"
   check "not even with one of its models remembered" "$(CATHOUSE_ENV=$W/deaf CATHOUSE_CODEX_URL=http://127.0.0.1:9/v1 $C run "$W/plain" opencode run hello </dev/null 2>&1)" "your gateway gave no models"
+  grep -vE '^(ANTHROPIC|CATHOUSE_CODEX)_' "$HOME/.config/cathouse/env" >"$W/direct"; echo CATHOUSE_CODEX_KEY=sk-not-real >>"$W/direct"
+  direct() { env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN CATHOUSE_ENV="$W/direct" CATHOUSE_CODEX_URL=https://api.openai.com/v1 CATHOUSE_CODEX_KEY=sk-not-real "$C" run "$W/plain" "$@" </dev/null 2>&1; }
+  check "OpenCode works with an OpenAI key of your own" "$(direct opencode run --help)" "opencode run"
+  check "serves T3 Code with one" "$(direct sh -c 'OPENCODE_PASSWORD=x timeout 8 opencode serve --stdio --hostname=127.0.0.1 --port=49777 </dev/zero')" "49777"
+  check "and won't start on a stranger's model when it's refused" "$(rm -rf "$B/opencode/state"; direct opencode run hello)" "with your API key"
   rm -rf "$B/opencode/state"; mv "$W/oc-state" "$B/opencode/state" 2>/dev/null
 fi
 for agent in pi opencode; do

@@ -24,7 +24,11 @@ has_tty() { (: </dev/tty) 2>/dev/null; }
 ask() { printf '%s' "$1" >/dev/tty; IFS= read -r REPLY </dev/tty || REPLY=; }
 secret() { stty -echo </dev/tty; ask "$1"; stty echo </dev/tty; echo >/dev/tty; }
 save() { [ -z "$2" ] || printf '%s=%s\n' "$1" "$2" >>"$env"; }
-gateway() { ask "Address, such as http://localhost:8317: "; url=${REPLY%/}; url=${url%/v1}; key=; [ -z "$url" ] || { secret "Key: "; key=$REPLY; }; }
+gateway() { # may already have one, from the question before
+  [ -z "${url:-}" ] && ask "Address, such as http://localhost:8317: " || ask "Address (Enter for $url as well): "
+  [ -n "$REPLY" ] || return 0
+  url=${REPLY%/}; url=${url%/v1}; secret "Key: "; key=$REPLY
+}
 
 # The agent's own command signs in, in a container that's removed afterwards. It gets an empty folder, as that gets shared.
 sign_in() { # agent arguments...
@@ -294,7 +298,7 @@ main() {
       case $REPLY in
         1) have claude || die "The Claude plan needs Claude Code."; sign_in claude auth login --claudeai ;;
         2) secret "API key: "; save ANTHROPIC_API_KEY "$REPLY" ;;
-        3) gateway; save ANTHROPIC_BASE_URL "$url"; save ANTHROPIC_AUTH_TOKEN "$key" ;;
+        3) gateway; save ANTHROPIC_BASE_URL "${url:-}"; save ANTHROPIC_AUTH_TOKEN "${key:-}" ;;
       esac
     fi
     if have codex || have pi || have opencode; then
@@ -304,7 +308,7 @@ main() {
       case $REPLY in
         1) have codex || die "The ChatGPT plan needs Codex."; sign_in codex login --device-auth ;;
         2) secret "API key: "; save CATHOUSE_CODEX_KEY "$REPLY"; [ -z "$REPLY" ] || save CATHOUSE_CODEX_URL https://api.openai.com/v1 ;;
-        3) [ -n "${url:-}" ] || gateway; [ -z "$url" ] || save CATHOUSE_CODEX_URL "$url/v1"; save CATHOUSE_CODEX_KEY "$key" ;;
+        3) gateway; [ -z "${url:-}" ] || save CATHOUSE_CODEX_URL "$url/v1"; save CATHOUSE_CODEX_KEY "${key:-}" ;;
       esac
     fi
   fi
