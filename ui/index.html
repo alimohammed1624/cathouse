@@ -430,7 +430,7 @@ async function task(progress,work,form) {
     $('#pair').disabled=!state?.t3?.server
     if(!dialog.open && document.activeElement===document.body && focus!==document.body) {
       const back=focus.isConnected?focus:document.getElementById(focus.id)
-      ;(back?.offsetParent?back:form?.elements.method||$('#refresh')).focus({preventScroll:true})
+      ;(back?.offsetParent?back:form?.querySelector('.signin:not([hidden])')||form?.elements.method||$('#refresh')).focus({preventScroll:true})
     }
   }
 }
