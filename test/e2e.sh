@@ -156,6 +156,19 @@ RUN: read x; echo "$x-$(hostname)"')" "from-stdin-$m"
   check "Codex interrupt stops a sandboxed process" "$(cat "$W/int")" stopped
   check "Codex refuses the shared checkout" "$(cat "$W/int")" refused
 fi
+mkdir "$W/stream"; cat >"$W/stream/s.py" <<'E'
+import http.server, time
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200); s.end_headers()
+        while 1: s.wfile.write(b"x"); time.sleep(1)
+http.server.ThreadingHTTPServer(("127.0.0.1", 4322), H).serve_forever()
+E
+S=$(date '+%F %T'); $C run "$W/stream" sh -c 'setsid python3 s.py >/dev/null 2>&1 & sleep 1' </dev/null
+for _ in {1..20}; do u=$(journalctl --user -u cathouse-ports -o cat --no-pager --since "$S" | sed -n "s/.*port 4322 is at //p" | tail -1); [ -n "$u" ] && break; sleep .5; done
+curl -sN -m 14 "$u" >/dev/null & sleep 9; CATHOUSE_IDLE=6 "$C" clean >/dev/null
+check "a preview that's still streaming isn't idle" "$($C lineup | grep /stream)" "running"
+wait $!; "$C" rm "$W/stream"
 check "history stays put, whatever the caller's own Claude folder" "$(CLAUDE_CONFIG_DIR=$W/other $C run "$W/plain" sh -c 'echo $CLAUDE_CONFIG_DIR; ls -d '"$W/other" </dev/null 2>&1)" "$B/claude
 ls: cannot access"
 mkdir "$W/a,b"; $C run "$W/a,b" true </dev/null

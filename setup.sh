@@ -97,7 +97,9 @@ E
 )
 fi
 
-if ! incus info cathouse-base </dev/null >/dev/null 2>&1; then
+# Its snapshots are made last, so without one it's left over from an install that was interrupted. Sessions are copies, and don't need it.
+if ! incus snapshot list cathouse-base -c n -f csv </dev/null 2>/dev/null | grep -x ready >/dev/null; then
+  incus delete -f cathouse-base </dev/null >/dev/null 2>&1 || true
   echo "cathouse: Building the base container. This can take a few minutes."
   echo "  - downloading Ubuntu"
   for try in 1 2 3 4; do   # the image is a large download
@@ -126,6 +128,7 @@ fi
 if [ -n "$CODEX" ]; then
   if ! incus snapshot list cathouse-base -c n -f csv </dev/null | grep -x codex >/dev/null; then
     echo "  - adding what Codex needs"
+    incus stop -f cathouse-base </dev/null >/dev/null 2>&1 || true
     incus start cathouse-base </dev/null
     trap 'incus stop -f cathouse-base </dev/null' ERR
     incus exec cathouse-base --env DEBIAN_FRONTEND=noninteractive -- bash -ec '

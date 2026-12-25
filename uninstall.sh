@@ -25,11 +25,13 @@ fi
 
 # Chats' working copies and anything cloned in T3 Code are projects too, so only what's listed here is ever deleted.
 HISTORY="caches claude codex opencode pi usage-host-id userdata"
+KEYS="codex/shell_snapshots claude/shell-snapshots"   # agents keep a copy of their environment here, saved keys included
 if [ -n "$mac" ]; then
   docker rm -f cathouse >/dev/null 2>&1 || true
   docker volume rm cathouse-incus >/dev/null 2>&1 || true
-  docker run --rm -e HISTORY="$HISTORY" -e ALL="$history" -v cathouse-home:/home/kept -w /home/kept cathouse sh -c '
+  docker run --rm -e HISTORY="$HISTORY" -e KEYS="$KEYS" -e ALL="$history" -v cathouse-home:/home/kept -w /home/kept cathouse sh -c '
     rm -rf .config/cathouse   # the saved keys go even when the history stays
+    for d in $KEYS; do rm -rf ".t3-cathouse/$d"; done
     [ "$ALL" = 1 ] || exit 0
     for d in $HISTORY; do rm -rf ".t3-cathouse/$d"; done
     rm -rf .local .cache .npm .t3 .claude .claude.json .codex .pi .opencode .bash* .profile .sudo_as_admin_successful
@@ -48,6 +50,9 @@ if [ -n "$mac" ]; then
   exit
 fi
 
+if command -v incus >/dev/null 2>&1 && ! incus query /1.0 </dev/null >/dev/null 2>&1; then
+  say "Incus isn't running, so its containers can't be removed. Start it with  sudo systemctl start incus  and run this again. Nothing was changed." >&2; exit 1
+fi
 units="cathouse.service cathouse-ports.service cathouse-ui.service cathouse-clean.timer"
 for unit in $units cathouse-clean.service; do
   systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
@@ -59,6 +64,7 @@ if command -v incus >/dev/null 2>&1; then
 fi
 rm -rf "$HOME/.local/share/cathouse" "$HOME/.config/cathouse" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cathouse"
 rm -f "$HOME/.local/bin/cathouse"
+for d in $KEYS; do rm -rf "${T3_HOME:?}/$d"; done
 if [ "$history" = 1 ]; then
   for d in $HISTORY; do rm -rf "${T3_HOME:?}/$d"; done
   find "$T3_HOME" -depth -type d -empty -delete 2>/dev/null || true

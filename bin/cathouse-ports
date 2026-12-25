@@ -51,14 +51,18 @@ def free_port(wanted):
     raise RuntimeError(f"no free port near {wanted}")
 
 async def forward(port, path, used):
+    seen = 0
+    def active():   # looking at a preview counts as activity, for as long as it's sending anything
+        nonlocal seen
+        if time.monotonic() - seen > 2: seen = time.monotonic(); Path(used).touch()
     async def pipe(reader, writer):
         try:
-            while data := await reader.read(65536): writer.write(data); await writer.drain()
+            while data := await reader.read(65536): active(); writer.write(data); await writer.drain()
             writer.write_eof()
         except OSError: writer.close()
     async def client(reader, writer):
         try:
-            Path(used).touch()   # looking at a preview counts as activity
+            active()
             up_reader, up_writer = await asyncio.open_unix_connection(path)
         except OSError: writer.close(); return
         await asyncio.gather(pipe(reader, up_writer), pipe(up_reader, writer))
