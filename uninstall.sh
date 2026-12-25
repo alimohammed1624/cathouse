@@ -52,4 +52,5 @@ if [ -e /etc/sysctl.d/60-cathouse.conf ] || [ -e /etc/systemd/system/cathouse-ne
   say "removing its system settings, using sudo..."
   sudo sh -c 'systemctl disable -q --now cathouse-network.service 2>/dev/null; rm -f /etc/systemd/system/cathouse-network.service /etc/sysctl.d/60-cathouse.conf; systemctl daemon-reload'
 fi
-say "gone. Incus was left alone, as other things may use it. If nothing does:  sudo apt purge incus-base incus-client"
+command -v pacman >/dev/null 2>&1 && remove="pacman -Rns incus" || remove="apt purge incus-base incus-client"
+say "gone. Incus was left alone, as other things may use it. If nothing does:  sudo $remove"

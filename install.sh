@@ -40,8 +40,18 @@ user=$1 pool=$2 packages=$3
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 if [ -n "$packages" ]; then
   log=$(mktemp)
-  { apt-get -o Acquire::Retries=5 update -qq && apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends $packages; } </dev/null >"$log" 2>&1 || { tail -n 20 "$log" >&2; exit 1; }
+  if command -v pacman >/dev/null; then
+    # Never refreshes the package list alone: on Arch, that leads to a half-updated system.
+    pacman -S --noconfirm --needed $packages </dev/null >"$log" 2>&1 || {
+      tail -n 20 "$log" >&2; echo "cathouse: if packages could not be found or downloaded, update first with  sudo pacman -Syu" >&2; exit 1; }
+  else
+    { apt-get -o Acquire::Retries=5 update -qq && apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends $packages; } </dev/null >"$log" 2>&1 || { tail -n 20 "$log" >&2; exit 1; }
+  fi
 fi
+# Containers need a range of user IDs. Ubuntu sets one aside when it installs Incus, and Arch leaves it to you.
+for f in /etc/subuid /etc/subgid; do
+  grep -qs "^root:" "$f" || { echo "root:1000000:1000000000" >>"$f"; systemctl stop incus.service incus.socket 2>/dev/null || true; }
+done
 systemctl start incus.socket incus.service
 if [ -z "$(incus storage list -f csv </dev/null 2>/dev/null)" ]; then
   incus admin init --preseed <<P
@@ -155,7 +165,10 @@ fetch() { # address file
   done
 }
 
-# A standalone Node also works in an existing session without Ubuntu's libnode packages.
+# Pi's Node runs inside Ubuntu containers, so it can't need libraries that only this computer has.
+portable_node() {
+  have node && ! ldd "$(command -v node)" 2>/dev/null | grep -vqE '(linux-vdso|ld-linux.*|/lib(c|m|dl|rt|pthread|atomic|gcc_s|stdc\+\+))\.so'
+}
 pi_node() {
   dir=$HOME/.local/share/cathouse/node
   if [ ! -x "$dir/bin/node" ]; then
@@ -201,7 +214,7 @@ linux_agent() {
 main() {
   PATH_BEFORE=$PATH
   [ "$(uname -s)" != Darwin ] || { mac; return; }
-  [ "$(uname -s)" = Linux ] && have apt-get && have systemctl || die "this needs a Mac, or Ubuntu or Debian with systemd."
+  [ "$(uname -s)" = Linux ] && { have apt-get || have pacman; } && have systemctl || die "this needs a Mac, or Ubuntu, Debian or Arch Linux with systemd."
   [ "$(id -u)" != 0 ] || die "run this as your normal user. It asks for sudo when it needs it."
   PATH="$HOME/.local/bin:$PATH:$HOME/.opencode/bin:$HOME/.pi/agent/bin"; export PATH
   [ -z "${CATHOUSE_ON_MAC:-}" ] || linux_agents
@@ -215,13 +228,20 @@ main() {
   fi
 
   packages=
-  have incus || packages="incus-base incus-client btrfs-progs dnsmasq-base uidmap"
-  for pair in git:git jq:jq sqlite3:sqlite3 python3:python3 setfacl:acl curl:curl; do
+  if have pacman; then
+    have incus || packages="incus btrfs-progs"
+    tools="git:git jq:jq sqlite3:sqlite python3:python setfacl:acl curl:curl"
+  else
+    have incus || packages="incus-base incus-client btrfs-progs dnsmasq-base uidmap"
+    tools="git:git jq:jq sqlite3:sqlite3 python3:python3 setfacl:acl curl:curl"
+  fi
+  for pair in $tools; do
     have "${pair%%:*}" || packages="$packages ${pair#*:}"
   done
   if [ -n "${CATHOUSE_ON_MAC:-}" ]; then
     incus storage list -f csv </dev/null 2>/dev/null | grep -q . || sudo sh -c "$prepare_system" cathouse "$(id -un)" "$CATHOUSE_POOL" ""
   elif [ -n "$packages" ] || ! incus storage list -f csv </dev/null 2>/dev/null | grep -q . || raise_limits; then
+    [ -d "/lib/modules/$(uname -r)" ] || die "this computer's kernel was updated since it started. Restart it, then run this again."
     say "cathouse needs to change a few things on this computer, using sudo:"
     [ -z "$packages" ] || echo "  - install packages: $packages"
     echo "  - set up Incus if it isn't already, with up to ${CATHOUSE_POOL:-15GiB} of disk for containers"
@@ -239,7 +259,7 @@ main() {
   fi
 
   get_source
-  if have pi && { ! have node || ldd "$(command -v node)" 2>/dev/null | grep -q libnode; }; then
+  if have pi && ! portable_node; then
     pi_node || die "couldn't download Node for Pi. Check your connection and run this again."
   fi
   CATHOUSE_T3=$t3 bash "$src/setup.sh" </dev/null

@@ -23,7 +23,7 @@
 
 <p align="center">
   <img alt="Status: early prototype" src="https://img.shields.io/badge/status-early%20prototype-e0a800?style=flat-square">
-  <img alt="Platforms: macOS and Ubuntu" src="https://img.shields.io/badge/platform-macOS%20%7C%20Ubuntu-informational?style=flat-square">
+  <img alt="Platforms: macOS, Ubuntu and Arch Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Ubuntu%20%7C%20Arch-informational?style=flat-square">
   <img alt="Agents: Claude Code, Codex, Pi and OpenCode" src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex%20%7C%20Pi%20%7C%20OpenCode-8a5cf6?style=flat-square">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3d7b46?style=flat-square"></a>
 </p>
@@ -53,7 +53,7 @@ gives each one its own disposable Linux container.
 ## Install
 
 You need a Mac with [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) or an
-Ubuntu computer, and [Claude Code](https://code.claude.com/docs), [Codex](https://github.com/openai/codex),
+Ubuntu or Arch Linux computer, and [Claude Code](https://code.claude.com/docs), [Codex](https://github.com/openai/codex),
 [Pi](https://pi.dev) or [OpenCode 2](https://opencode.ai). Run the installer again if you add one later.
 
 ```sh
@@ -82,7 +82,7 @@ Claude Code or Codex, because the providers don't allow that.
   group.
 - Adds the `cathouse` command to `~/.local/bin`.
 
-**On Ubuntu**
+**On Ubuntu or Arch**
 
 - Installs Incus and a few small tools, if they're missing.
 - Sets up Incus, if it isn't already, with up to 15 GB of disk for containers.
@@ -179,7 +179,7 @@ running command, a preview in use or an `overnight` keeps one going.
 
 - Sessions in the same project share its Git branches and settings, as Git worktrees normally do.
 - On a Mac, Docker Desktop needs a paid plan at larger companies.
-- On Ubuntu, files an agent creates with `sudo` inside the project folder belong to root on your computer too.
+- On Linux, files an agent creates with `sudo` inside the project folder belong to root on your computer too.
 
 </details>
 
