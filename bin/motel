@@ -1,32 +1,35 @@
 #!/bin/bash
-# chatbox: one Incus container per T3 Code chat.
-#   chatbox name <thread-id>           print the container name
-#   chatbox ensure <thread-id> <cwd>   create or start it, then print its name
-#   chatbox exec <thread-id> <cwd> <cmd...>  run a command in it, with this environment's agent settings
-#   chatbox stop|rm <thread-id>
-#   chatbox sweep                      remove archived and deleted chats' containers, stop idle ones, refresh folders
+# motel: one Incus container per T3 Code chat.
+#   motel name <thread-id>           print the container name
+#   motel checkin <thread-id> <cwd>  create or start it, then print its name
+#   motel exec <thread-id> <cwd> <cmd...>  run a command in it, with this environment's agent settings
+#   motel stop <thread-id>
+#   motel checkout <thread-id>       remove it; the chat and its project files stay
+#   motel changethesheets <thread-id>  replace it with a fresh one
+#   motel guests                     list the containers
+#   motel housekeeping               remove archived and deleted chats' containers, stop idle ones, refresh folders
 set -euo pipefail
-BASE=${CHATBOX_BASE:-t3chat-base/ready}
-T3_PORT=${CHATBOX_T3_PORT:-3780}
-T3_HOME=${CHATBOX_T3_HOME:-$HOME/.t3-chatbox}
+BASE=${MOTEL_BASE:-motel-base/ready}
+T3_PORT=${MOTEL_T3_PORT:-3780}
+T3_HOME=${MOTEL_T3_HOME:-$HOME/.t3-motel}
 DB=$T3_HOME/userdata/statev2.sqlite
-CLAUDE=${CHATBOX_REAL_CLAUDE:-$HOME/.local/bin/claude}
-GRACE=${CHATBOX_ARCHIVE_GRACE:-60}   # seconds; archiving a chat can be undone
-IDLE=${CHATBOX_IDLE:-1800}           # seconds without activity before a container is stopped
-MAX=${CHATBOX_MAX_RUNNING:-3}        # containers running at once
-RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/chatbox
+CLAUDE=${MOTEL_REAL_CLAUDE:-$HOME/.local/bin/claude}
+GRACE=${MOTEL_ARCHIVE_GRACE:-60}   # seconds; archiving a chat can be undone
+IDLE=${MOTEL_IDLE:-1800}           # seconds without activity before a container is stopped
+MAX=${MOTEL_MAX_RUNNING:-3}        # containers running at once
+RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/motel
 umask 077; mkdir -p "$RUN"
 
 # Bash ignores `set -e` inside functions called from a condition, so failures are passed up explicitly.
-die() { echo "chatbox: $*" >&2; return 1; }
-name_of() { printf 't3chat-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
+die() { echo "motel: $*" >&2; return 1; }
+name_of() { printf 'motel-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
 q() { incus "$@" </dev/null >/dev/null; }
 status_of() { incus list "^$1\$" -c s -f csv </dev/null; }
 
 mounts_for() { # cwd -> lines of: device, source, path in container, read-only
-  local cwd=$1 root f g seen=() s i=0 cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+  local cwd=$1 root f g seen=() s i=0 cfg=${CLAUDE_CONFIG_DIR:-$T3_HOME/claude}
   root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || root=$cwd
-  if [ -d "$root/.git" ] && [ "${CHATBOX_ALLOW_SHARED:-0}" != 1 ]; then
+  if [ -d "$root/.git" ] && [ "${MOTEL_ALLOW_SHARED:-0}" != 1 ]; then
     die "this chat uses the project's own checkout, which other chats would share. Start it in a new worktree."; return 1
   fi
   # Other worktrees must stay visible, or `git worktree prune` in one chat unregisters all the others.
@@ -46,22 +49,22 @@ mounts_for() { # cwd -> lines of: device, source, path in container, read-only
 sync_mounts() { # container cwd; re-attaches folders if any moved, or was deleted and recreated
   local n=$1 list want dev src path ro
   list=$(mounts_for "$2") || return 1
-  list+=$'\n'"env"$'\t'"$RUN/$n"$'\t'"/var/lib/chatbox"$'\t'"false"
+  list+=$'\n'"env"$'\t'"$RUN/$n"$'\t'"/var/lib/motel"$'\t'"false"
   want=$(while IFS=$'\t' read -r dev src path ro; do echo "$dev $src $path $(stat -Lc %d:%i "$src")" || exit 1; done <<<"$list" | sha256sum | cut -c1-16) || return 1
-  [ "$(incus config get "$n" user.t3.mounts </dev/null)" != "$want" ] || return 0
+  [ "$(incus config get "$n" user.motel.mounts </dev/null)" != "$want" ] || return 0
   for dev in $(incus config device list "$n" </dev/null); do
     case $dev in trees|work|git*|claude|attach|cli|env) q config device remove "$n" "$dev" || return 1 ;; esac
   done
   while IFS=$'\t' read -r dev src path ro; do
     q config device add "$n" "$dev" disk source="$src" path="$path" readonly="$ro" shift=true || return 1
   done <<<"$list"
-  q config set "$n" user.t3.mounts="$want" user.t3.cwd="$2"
+  q config set "$n" user.motel.mounts="$want" user.motel.cwd="$2"
 }
 
 create() { # container thread-id
-  q copy "$BASE" "$1" -c user.t3.thread="$2" -c boot.autostart=false -c limits.cpu="${CHATBOX_CPU:-2}" \
-    -c limits.memory="${CHATBOX_MEM:-2GiB}" || return 1
-  q config device override "$1" root size="${CHATBOX_DISK:-10GiB}" || return 1
+  q copy "$BASE" "$1" -c user.motel.thread="$2" -c boot.autostart=false -c limits.cpu="${MOTEL_CPU:-2}" \
+    -c limits.memory="${MOTEL_MEM:-2GiB}" || return 1
+  q config device override "$1" root size="${MOTEL_DISK:-10GiB}" || return 1
   q config device add "$1" t3 proxy bind=instance listen="tcp:127.0.0.1:$T3_PORT" connect="tcp:127.0.0.1:$T3_PORT"
 }
 
@@ -82,19 +85,19 @@ chat_state() { # container thread-id -> archived-seconds deleted idle-seconds bu
 
 make_room() { # stop the longest-idle container if the limit is reached
   local n tid a d idle busy pick best
-  while [ "$(incus list '^t3chat-' status=running -c n -f csv </dev/null | wc -l)" -ge "$MAX" ]; do
+  while [ "$(incus list '^motel-' status=running -c n -f csv </dev/null | wc -l)" -ge "$MAX" ]; do
     pick=''; best=-1
     while IFS=, read -r n tid; do
       [ -n "$tid" ] || continue
       read -r a d idle busy < <(chat_state "$n" "$tid") || continue
       if [ "$busy" = 0 ] && [ "$idle" -gt "$best" ]; then pick=$n best=$idle; fi
-    done < <(incus list '^t3chat-' status=running -c n,user.t3.thread -f csv </dev/null)
-    [ -n "$pick" ] || { die "$MAX chats are already working. Wait for one to finish, or raise CHATBOX_MAX_RUNNING."; return 1; }
+    done < <(incus list '^motel-' status=running -c n,user.motel.thread -f csv </dev/null)
+    [ -n "$pick" ] || { die "$MAX chats are already working. Wait for one to finish, or raise MOTEL_MAX_RUNNING."; return 1; }
     q stop "$pick" || q stop -f "$pick" || return 1
   done
 }
 
-ensure() { # thread-id cwd
+checkin() { # thread-id cwd
   local n cwd; n=$(name_of "$1"); cwd=$(realpath -e "$2") || return 1
   (
     exec 9>"$RUN/$n.lock"; flock 9
@@ -113,7 +116,7 @@ ensure() { # thread-id cwd
 }
 
 run_in() { # thread-id cwd cmd...
-  local n cwd=$2 f kv tty=-T; n=$(ensure "$1" "$2") || exit 1; shift 2
+  local n cwd=$2 f kv tty=-T; n=$(checkin "$1" "$2") || exit 1; shift 2
   # Settings go through a private file, because command-line arguments are visible to other users.
   f=$(mktemp "$RUN/$n/env.XXXXXX")
   while IFS= read -r -d '' kv; do
@@ -125,10 +128,10 @@ run_in() { # thread-id cwd cmd...
   [ ! -t 0 ] || tty=-t
   exec incus exec "$n" "$tty" --env HOME="$HOME" --env USER="$(id -un)" --env SHELL=/bin/bash \
     -- setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups /bin/bash -c '. "$1"; rm -f "$1"; cd "$2" || exit 1; shift 2; exec "$@"' \
-    chatbox "/var/lib/chatbox/${f##*/}" "$cwd" "$@"
+    motel "/var/lib/motel/${f##*/}" "$cwd" "$@"
 }
 
-sweep() {
+housekeeping() {
   local n tid
   sqlite3 -readonly -cmd '.timeout 2000' "$DB" 'select count(*) from orchestration_v2_projection_threads' >/dev/null || { die "cannot read T3 Code's database, nothing changed"; return 1; }
   while IFS=, read -r n tid; do
@@ -144,19 +147,24 @@ sweep() {
         q stop "$n" && echo "$n: stopped, idle for ${idle}s"
       elif [ "$(status_of "$n")" = RUNNING ]; then
         # T3 Code can recreate a worktree while its agent is still running.
-        cwd=$(incus config get "$n" user.t3.cwd </dev/null)
+        cwd=$(incus config get "$n" user.motel.cwd </dev/null)
         [ ! -d "$cwd" ] || sync_mounts "$n" "$cwd"
       fi
     ) || true
-  done < <(incus list '^t3chat-' -c n,user.t3.thread -f csv </dev/null)
+  done < <(incus list '^motel-' -c n,user.motel.thread -f csv </dev/null)
 }
 
 case ${1:-} in
   name) name_of "$2"; echo ;;
-  ensure) ensure "$2" "$3" ;;
+  checkin|getaroom) checkin "$2" "$3" ;;
   exec) shift; run_in "$@" ;;
   stop) q stop "$(name_of "$2")" ;;
-  rm) q delete -f "$(name_of "$2")" ;;
-  sweep) sweep ;;
-  *) sed -n '2,8s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+  checkout|walkofshame) q delete -f "$(name_of "$2")" ;;
+  changethesheets)
+    n=$(name_of "$2"); cwd=$(incus config get "$n" user.motel.cwd </dev/null)
+    [ -d "$cwd" ] || { die "can't find this chat's project folder"; exit 1; }
+    q delete -f "$n"; checkin "$2" "$cwd" ;;
+  guests) incus list '^motel-[0-9a-f]{12}$' -c n,s,m,user.motel.cwd:PROJECT </dev/null ;;
+  housekeeping) housekeeping ;;
+  *) sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0" >&2; exit 2 ;;
 esac

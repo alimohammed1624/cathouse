@@ -1,4 +1,4 @@
 #!/bin/bash
 # Set as SHELL for the T3 Code server, so a chat's terminals open inside its container.
 [ -n "${T3CODE_THREAD_ID:-}" ] || exec /bin/bash "$@"
-exec "$(dirname "$(readlink -f "$0")")/../bin/chatbox" exec "$T3CODE_THREAD_ID" "$PWD" /bin/bash "$@"
+exec "$(dirname "$(readlink -f "$0")")/../bin/motel" exec "$T3CODE_THREAD_ID" "$PWD" /bin/bash "$@"

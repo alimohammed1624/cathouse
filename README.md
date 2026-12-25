@@ -1,4 +1,6 @@
-# t3-chatbox
+# motel
+
+**"Get a room." For coding agents.**
 
 Gives every [T3 Code](https://github.com/pingdotgg/t3code) chat its own container, while T3 Code still shows a single machine.
 
@@ -16,7 +18,7 @@ A second, unmodified T3 Code server runs next to your normal one. Two small wrap
 |---|---|
 | `bin/claude` | T3 Code runs this as its Claude binary. It starts the real one inside the chat's container. |
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
-| `bin/chatbox` | Creates, starts, stops and removes containers. |
+| `bin/motel` | Creates, starts, stops and removes containers. |
 | `install.sh` | Builds the base container and sets up the services. |
 | `test/e2e.sh` | Checks all of this on a disposable machine, using a stand-in model. |
 
@@ -32,13 +34,23 @@ You need Ubuntu with Incus set up on a btrfs or zfs storage pool, plus `t3`, `cl
 ./install.sh
 ```
 
-Put your model address and key in `~/.config/t3-chatbox/env`, then restart and connect:
+Put your model address and key in `~/.config/motel/env`, then restart and connect:
 
 ```sh
-systemctl --user restart t3-chatbox
-t3 project add --base-dir ~/.t3-chatbox /path/to/repo
-t3 pair --base-dir ~/.t3-chatbox
+systemctl --user restart motel
+t3 project add --base-dir ~/.t3-motel /path/to/repo
+t3 pair --base-dir ~/.t3-motel
 ```
+
+The `motel` command is there if you want it, but everyday use happens in T3 Code. To clone a repo and start working, press **Ctrl+K** and choose **Add project → Git URL**.
+
+| Command | Also | What it does |
+|---|---|---|
+| `motel guests` | | Lists the containers |
+| `motel checkin <thread-id> <folder>` | `getaroom` | Creates or starts a chat's container |
+| `motel checkout <thread-id>` | `walkofshame` | Removes it, but keeps the chat |
+| `motel changethesheets <thread-id>` | | Replaces it with a fresh one |
+| `motel housekeeping` | | Cleans up. This runs every minute by itself. |
 
 To keep it running after you log out, run `sudo loginctl enable-linger $USER`.
 
@@ -53,7 +65,7 @@ Project files live in a Git worktree outside the container. T3 Code manages thos
 
 Containers stop after 30 minutes without chat activity and start again with the next message. An open terminal keeps one running; a dev server does not.
 
-By default, each container gets 2 CPUs, 2 GB of memory and 10 GB of disk, and three can run at once. At that limit, the longest-idle one is stopped to make room. You can change all of this in `~/.config/t3-chatbox/env`.
+By default, each container gets 2 CPUs, 2 GB of memory and 10 GB of disk, and three can run at once. At that limit, the longest-idle one is stopped to make room. You can change all of this in `~/.config/motel/env`.
 
 ## Limits
 
@@ -69,11 +81,11 @@ By default, each container gets 2 CPUs, 2 GB of memory and 10 GB of disk, and th
 
 ## Remove
 
-This deletes the chats' containers and the services, but keeps chat history in `~/.t3-chatbox`:
+This deletes the chats' containers and the services, but keeps chat history in `~/.t3-motel`:
 
 ```sh
-systemctl --user disable --now t3-chatbox t3-chatbox-sweep.timer
-incus list '^t3chat-' -c n -f csv | xargs -r -n1 incus delete -f
+systemctl --user disable --now motel motel-housekeeping.timer
+incus list '^motel-' -c n -f csv | xargs -r -n1 incus delete -f
 ```
 
 ## License

@@ -1,4 +1,4 @@
 #!/bin/bash
 # Set as T3 Code's Claude binary path. Chats run in their container; version and login checks run here.
-[ -n "${T3CODE_THREAD_ID:-}" ] || exec "${CHATBOX_REAL_CLAUDE:-$HOME/.local/bin/claude}" "$@"
-exec "$(dirname "$(readlink -f "$0")")/chatbox" exec "$T3CODE_THREAD_ID" "$PWD" /usr/local/bin/claude "$@"
+[ -n "${T3CODE_THREAD_ID:-}" ] || exec "${MOTEL_REAL_CLAUDE:-$HOME/.local/bin/claude}" "$@"
+exec "$(dirname "$(readlink -f "$0")")/motel" exec "$T3CODE_THREAD_ID" "$PWD" /usr/local/bin/claude "$@"
