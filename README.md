@@ -123,19 +123,12 @@ sh install.sh
 
 <br>
 
-On a Mac, this removes everything, including agent history:
-
 ```sh
-docker rm -f cathouse && docker volume rm cathouse-incus cathouse-home
-rm ~/.local/bin/cathouse
+curl -fsSL https://raw.githubusercontent.com/alimohammed1624/cathouse/main/uninstall.sh | sh
 ```
 
-On Ubuntu, this removes the services and every container. Your agent history stays in `~/.t3-cathouse`.
-
-```sh
-systemctl --user disable --now cathouse cathouse-ports cathouse-ui cathouse-clean.timer
-incus list '^cathouse-' -c n -f csv | xargs -r -n1 incus delete -f
-```
+It asks first, then removes the services, every container and the keys you saved. Your project folders
+stay, and it asks whether to delete agent history too. Docker and Incus are left alone.
 
 </details>
 
@@ -153,10 +146,10 @@ separately, use Pi's `/login` in a room or run `cathouse entertain ~/code/my-app
 Settings and history stay in `~/.t3-cathouse/pi` and `~/.t3-cathouse/opencode`.
 
 A folder always gets the same container. To run several agents on one project, give each its own Git
-worktree. The other commands take a session name from `cathouse lineup`:
+worktree. The other commands take the same folder, or a session name from `cathouse lineup`:
 
 ```sh
-cathouse visit cathouse-98773d30e7e8
+cathouse visit ~/code/my-app
 ```
 
 ## The morning after
@@ -259,6 +252,7 @@ agent there. Apps connect through small wrappers that send each session's work i
 | `bin/cathouse-ports` | Makes dev servers inside containers show up in T3 Code, under the right chat. |
 | `install.sh` | Prepares the system, then runs `setup.sh`. |
 | `setup.sh` | Builds the base container and sets up the services. |
+| `uninstall.sh` | Takes it all away again. |
 
 On a Mac, all of this runs in one Docker container, because the containers need Linux. `mac/` has its
 image and the `cathouse` command that passes everything through.
@@ -281,7 +275,7 @@ your computer.
 deletes containers, so use a disposable machine with both gateways pointed at `test/mock_model.py`.
 
 Tested with T3 Code 0.1.17, Claude Code 2.1.358, Codex 0.180.0, Pi 1.11.0, OpenCode 2.6.7 and Incus 6.0.5, on Ubuntu 26.04.
-The Claude and Codex checks also pass on an M1 MacBook Air with 8 GB of memory, macOS 27.3 and Docker Desktop.
+The checks also pass on an M1 MacBook Air with 8 GB of memory, macOS 27.3 and Docker Desktop.
 In a load test with the stand-in model, a 128 GB computer ran 78 sessions at once inside a virtual machine.
 
 </details>

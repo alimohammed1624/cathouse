@@ -165,10 +165,23 @@ def limit_status(env):
     return result
 
 
+def custom_limits(env):
+    known = limit_status(env)
+    return {field: public_limit(env[var]) for field, var, *_ in LIMITS if known[field] is None}
+
+
+def public_limit(raw):
+    return raw if re.fullmatch(r"[0-9A-Za-z.%]{1,16}", raw) else "a custom value"
+
+
 def save_limits(data):
-    values = {}
+    values, env = {}, settings()
+    custom = custom_limits(env)
     for field, var, default, maximum, unit in LIMITS:
         n = data.get(field)
+        if n is None and field in custom:
+            values[var] = env[var]
+            continue
         if type(n) is not int or not 1 <= n <= maximum:
             raise Problem(f"Enter a whole number from 1 to {maximum} for {field}.")
         values[var] = str(n * 60 if field == "idle" else n) + unit
@@ -230,7 +243,8 @@ def status():
     env = settings()
     rooms = sessions()
     return dict(sessions=rooms, storage=storage() if rooms is not None else None,
-                cleanup=active("cathouse-clean.timer"), models=model_status(env), limits=limit_status(env), computer=COMPUTER,
+                cleanup=active("cathouse-clean.timer"), models=model_status(env), limits=limit_status(env), customLimits=custom_limits(env), computer=COMPUTER,
+                signing=[p for p in LOGINS if logins[p]["state"] in ACTIVE],
                 limitsRev=revision(env, LIMIT_KEYS),
                 t3=dict(server=active("cathouse.service"), ports=active("cathouse-ports.service"))
                 if has_t3() else None)
@@ -348,6 +362,8 @@ def login(data):
 FAILURES = [
     ("already working", "The running limit is reached, and every running session is busy or kept on. Stop one, or raise the limit."),
     ("project folder", "Its project folder was moved or deleted."),
+    ("no folder at", "Its project folder was moved or deleted."),
+    ("too long", "The path to its project folder is too long for a container. Move the project somewhere shorter."),
     ("file watchers", "Too many containers are running for this computer’s Linux limits. Stop one, or run the installer again."),
     ("another agent is still running", "Another agent is still running in it. Wait for that to finish."),
 ]
@@ -447,6 +463,7 @@ SIGNED_OUT = HEAD + """<title>Signed out · cathouse</title><main><h1>The front 
 <p><code>cathouse frontdesk</code></p></main></html>"""
 EXCHANGE = HEAD + """<title>Sign in · cathouse</title><p role="status">Opening the front desk…</p>
 <script nonce="NONCE">
+addEventListener('hashchange', () => location.reload())   // a newer link, pasted into this tab
 const token = location.hash.slice(1)
 history.replaceState(null, '', '/login')
 fetch('/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token})})

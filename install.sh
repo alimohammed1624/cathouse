@@ -26,6 +26,13 @@ secret() { stty -echo </dev/tty; ask "$1"; stty echo </dev/tty; echo >/dev/tty; 
 save() { [ -z "$2" ] || printf '%s=%s\n' "$1" "$2" >>"$env"; }
 gateway() { ask "Address, such as http://localhost:8317: "; url=${REPLY%/}; url=${url%/v1}; key=; [ -z "$url" ] || { secret "Key: "; key=$REPLY; }; }
 
+# The agent's own command signs in, in a container that's removed afterwards. It gets an empty folder, as that gets shared.
+sign_in() { # agent arguments...
+  room=$HOME/.local/share/cathouse/login/$1; mkdir -p "$room"
+  CATHOUSE_EXTRA=1 "$HOME/.local/bin/cathouse" run "$room" "$@" </dev/tty || say "That sign-in didn't finish. Try again with:  cathouse frontdesk"
+  "$HOME/.local/bin/cathouse" rm "$room" >/dev/null 2>&1 || true
+}
+
 # Runs as root. Only does what's missing.
 prepare_system='
 set -eu
@@ -33,7 +40,7 @@ user=$1 pool=$2 packages=$3
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 if [ -n "$packages" ]; then
   log=$(mktemp)
-  { apt-get update -qq && apt-get install -y -qq --no-install-recommends $packages; } </dev/null >"$log" 2>&1 || { tail -n 20 "$log" >&2; exit 1; }
+  { apt-get -o Acquire::Retries=5 update -qq && apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends $packages; } </dev/null >"$log" 2>&1 || { tail -n 20 "$log" >&2; exit 1; }
 fi
 systemctl start incus.socket incus.service
 if [ -z "$(incus storage list -f csv </dev/null 2>/dev/null)" ]; then
@@ -87,7 +94,8 @@ get_source() {
   src=$(cd "$(dirname "$0")" && pwd)
   if [ ! -f "$src/setup.sh" ] || [ ! -f "$src/bin/cathouse" ]; then
     tmp=$(mktemp -d); trap 'rm -rf "${tmp:?}"' EXIT
-    curl -fsSL "https://codeload.github.com/$REPO/tar.gz/${CATHOUSE_REF:-main}" -o "$tmp/cathouse.tar.gz"
+    curl -fsSL --retry 6 --retry-delay 2 --retry-all-errors "https://codeload.github.com/$REPO/tar.gz/${CATHOUSE_REF:-main}" -o "$tmp/cathouse.tar.gz" ||
+      die "couldn't download cathouse. Check your connection and run this again."
     mkdir "$tmp/src"; tar -xzf "$tmp/cathouse.tar.gz" -C "$tmp/src" --strip-components=1; src=$tmp/src
   fi
 }
@@ -128,7 +136,7 @@ mac() {
   for agent in claude codex pi opencode; do ! have "$agent" || agents="$agents $agent"; done
   [ -n "$agents" ] || agents=claude
   ! have t3 || agents="$agents t3"
-  tar -C "$src" -cf - bin shell ui setup.sh install.sh | docker exec -i cathouse sh -c 'rm -rf /opt/cathouse; mkdir /opt/cathouse; tar -C /opt/cathouse -xf -; chmod -R a+rX /opt/cathouse'
+  tar -C "$src" -cf - bin shell ui setup.sh install.sh uninstall.sh | docker exec -i cathouse sh -c 'rm -rf /opt/cathouse; mkdir /opt/cathouse; tar -C /opt/cathouse -xf -; chmod -R a+rX /opt/cathouse'
   has_tty && [ "${CATHOUSE_YES:-0}" != 1 ] && tty=-it || tty=-i
   if [ "$tty" = -it ]; then exec 3</dev/tty; else exec 3</dev/null; fi
   docker exec $tty -u "$user" -e XDG_RUNTIME_DIR="/run/user/$(id -u)" -e HOME="/home/$user" -e USER="$user" -e LANG=C.UTF-8 \
@@ -239,15 +247,14 @@ main() {
   env=$HOME/.config/cathouse/env
   if ! grep -qE '^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN|CATHOUSE_CODEX_)' "$env" && has_tty && [ "${CATHOUSE_YES:-0}" != 1 ]; then
     say "How should agents reach their models?"
-    [ -n "${CATHOUSE_ON_MAC:-}" ] || echo "  You can change this later in $env."
+    echo "  You can change this at any time with:  cathouse frontdesk"
     echo "  Containers can read what you enter here, so use keys you can revoke."
     if have claude || have pi || have opencode; then
       plan=; ! have claude || plan="1) Claude plan   "
       echo; echo "Anthropic:  ${plan}2) Anthropic API key   3) your own gateway, such as CLIProxyAPI   Enter) skip"
       ask "Choose: "
       case $REPLY in
-        1) have claude || die "The Claude plan needs Claude Code."; echo "Run  claude setup-token  in another terminal, then paste the token here."
-           secret "Token: "; save CLAUDE_CODE_OAUTH_TOKEN "$REPLY" ;;
+        1) have claude || die "The Claude plan needs Claude Code."; sign_in claude auth login --claudeai ;;
         2) secret "API key: "; save ANTHROPIC_API_KEY "$REPLY" ;;
         3) gateway; save ANTHROPIC_BASE_URL "$url"; save ANTHROPIC_AUTH_TOKEN "$key" ;;
       esac
@@ -257,17 +264,17 @@ main() {
       echo; echo "OpenAI:  ${plan}2) OpenAI API key   3) your own gateway, such as CLIProxyAPI   Enter) skip"
       ask "Choose: "
       case $REPLY in
-        1) have codex || die "The ChatGPT plan needs Codex."; mkdir -p "$HOME/.local/share/cathouse/login/codex"   # an empty folder, as whatever is there gets shared
-           "$HOME/.local/bin/cathouse" run "$HOME/.local/share/cathouse/login/codex" codex login --device-auth </dev/tty || say "Codex sign-in didn't finish. Try again with:  cathouse run <folder> codex login --device-auth" ;;
+        1) have codex || die "The ChatGPT plan needs Codex."; sign_in codex login --device-auth ;;
         2) secret "API key: "; save CATHOUSE_CODEX_KEY "$REPLY"; [ -z "$REPLY" ] || save CATHOUSE_CODEX_URL https://api.openai.com/v1 ;;
         3) [ -n "${url:-}" ] || gateway; [ -z "$url" ] || save CATHOUSE_CODEX_URL "$url/v1"; save CATHOUSE_CODEX_KEY "$key" ;;
       esac
     fi
   fi
   for agent in claude codex pi opencode; do ! have "$agent" || break; done
+  case ":$PATH_BEFORE:" in *":$HOME/.local/bin:"*) ;; *) [ -n "${CATHOUSE_ON_MAC:-}" ] || say "Open a new terminal first, so it can find the cathouse command. If it still can't, add ~/.local/bin to your PATH." ;; esac
   if [ ! -x "$t3" ]; then
     echo; say "Open for business. Try:  cathouse entertain ~/some/project $agent"
-    say "Prefer a page to a terminal? Run:  cathouse ui"; return
+    say "Prefer a page to a terminal? Run:  cathouse frontdesk"; return
   fi
   systemctl --user restart cathouse
 
@@ -279,7 +286,7 @@ main() {
   say "Open for business. In T3 Code, go to Settings > Environments > Add environment and paste:"
   echo "  $link"
   say "The link works for an hour. From the terminal, try:  cathouse entertain ~/some/project $agent"
-  say "For sessions, settings and sign-in, run:  cathouse ui"
+  say "For sessions, settings and sign-in, run:  cathouse frontdesk"
   [ -n "${CATHOUSE_ON_MAC:-}" ] || say "T3 Code on another device? Run:  $t3 pair --base-dir $home --tailscale --tailscale-serve-port 8443"
 }
 

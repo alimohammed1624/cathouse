@@ -194,6 +194,14 @@ esac
             room = self.status()["sessions"][0]
             self.assertEqual((room["project"], room["where"], room["path"]), expected)
 
+    def test_custom_limits(self):
+        self.env.write_text(self.env.read_text() + "\nCATHOUSE_MEM=1536MiB\n")
+        now = self.status()
+        self.assertEqual((now["limits"]["memory"], now["customLimits"]), (None, {"memory": "1536MiB"}))
+        self.send(action="limits", cpu=3, memory=None, disk=12, running=2, idle=45)
+        self.assertIn("CATHOUSE_MEM=1536MiB\n", self.env.read_text())
+        self.send(400, action="limits", cpu=None, memory=None, disk=12, running=2, idle=45)
+
     def test_login_input(self):
         for data in (dict(provider="pi", step="start"), dict(provider="claude", step="code", code="x\nrm")):
             result = self.request(self.route + "action", {"action": "login", **data}, 400 if data["provider"] == "pi" else 200)

@@ -429,8 +429,8 @@ async function task(progress,work,form) {
           if(form.id!=='limitForm') showFields(form,state.models[form.id],true)
           else for(const [name,value] of Object.entries(state.limits)) {   // keep only what was edited here
             const input=$('#limitForm').elements[name]
-            if(input.value===input.defaultValue) input.value=value
-            input.defaultValue=value
+            if(input.value===input.defaultValue) input.value=value??''
+            input.defaultValue=value??''
           }
         }
       } catch {}
@@ -448,7 +448,8 @@ async function task(progress,work,form) {
     }
   }
 }
-const resume=[]   // sign-ins to pick up once the first status arrives
+const watchers={}   // follow each provider's sign-in, whichever tab started it
+let first=true
 const revOf = form => form.id==='limitForm' ? state.limitsRev : state.models[form.id].rev
 async function reload() {
   const next=await api('status'), focused=document.activeElement?.id
@@ -473,16 +474,23 @@ async function reload() {
   $('#computer').textContent=`This computer has ${next.computer.cpus} CPUs and ${next.computer.memory} GiB of memory. `
   const limits=$('#limitForm')
   if(!limits.dataset.dirty) {
-    for(const [name,value] of Object.entries(next.limits)) limits.elements[name].value=limits.elements[name].defaultValue=value
+    for(const [name,value] of Object.entries(next.limits)) {
+      const input=limits.elements[name], custom=next.customLimits[name]
+      input.value=input.defaultValue=value??''
+      input.required=!custom
+      input.placeholder=custom?`Set to ${custom}`:''
+    }
     limits.dataset.rev=next.limitsRev
   }
   limits.querySelector('button').disabled=false
   if(focused && document.activeElement===document.body) document.getElementById(focused)?.focus({preventScroll:true})
-  resume.splice(0).forEach(watch=>watch())
+  for(const [id,watch] of Object.entries(watchers)) if(first||next.signing.includes(id)&&!document.getElementById(id).classList.contains('signing')) watch()
+  first=false
 }
 // Sessions stop by themselves when idle, so keep the page current without getting in the way.
 async function quiet() {
-  if(busy || dialog.open || document.hidden || !state) return
+  if(busy || dialog.open || document.hidden) return
+  if(!state) return task('',reload)
   const alert=$('#alert')
   try {
     await reload()
@@ -512,6 +520,7 @@ const text = s => {const el=document.createElement('i'); el.textContent=s; retur
 // The folder name is enough, unless two sessions share it.
 const label = r => state.sessions.filter(s=>s.project===r.project).length>1 ? `${r.project} (${r.path}, ${r.name})` : r.project
 const names = ids => state.sessions.filter(r=>ids.includes(r.name)).map(label).join(' and ')
+const full = () => state.limits.running!==null && state.sessions.filter(s=>s.state==='running').length>=state.limits.running
 const made = message => ({stopped}) => message+(stopped?.length?` ${names(stopped)} stopped to make room.`:'')
 function fob(n) {
   return `<svg class="fob" viewBox="0 0 34 48" aria-hidden="true">
@@ -530,7 +539,8 @@ function renderSessions(rooms,t3) {
     return
   }
   const running=rooms.filter(r=>r.state==='running').length
-  $('#summary').textContent=`${running} running · ${rooms.filter(r=>r.state==='stopped').length} stopped`
+  const summary=`${running} running · ${rooms.filter(r=>r.state==='stopped').length} stopped`
+  if($('#summary').textContent!==summary) $('#summary').textContent=summary
   if (!rooms.length) empty.innerHTML=`${icon('box')}<h3>No sessions yet</h3>
     <p>${t3?'Start a chat in T3 Code and it appears here. Or open':'Open'} a terminal and run this, with your own project folder:</p><code>cathouse entertain ~/my-project claude</code>`
   $('tbody').replaceChildren(...rooms.map((r,index)=>{
@@ -555,7 +565,9 @@ function renderSessions(rooms,t3) {
     }
     control('switch','Keep on when idle',()=>action({action:'overnight',name:r.name,id:r.id,keep:!r.keep},
       r.keep?'Idle cleanup enabled.':'This session will stay on when idle.'))
-    control('action',verb,()=>action({action:cmd,name:r.name,id:r.id},made(on?'Session stopped.':'Session started.')))
+    const go=()=>action({action:cmd,name:r.name,id:r.id},made(on?'Session stopped.':'Session started.'))
+    control('action',verb,()=>on||!full()?go():confirmAction('Start '+r.project+'?',
+      'You’re at the running limit, so the longest-idle session will be stopped. That interrupts anything running in it.','Start session',go))
     control('more','More actions',()=>{
       modal(r.project,`<button id="fresh" class="two">${icon('refresh')}<span>Fresh container<span class="cmd">freshenup</span></span></button>
         <button id="remove" class="two warn">${icon('trash')}<span>Remove session<span class="cmd">checkout</span></span></button>`)
@@ -563,7 +575,7 @@ function renderSessions(rooms,t3) {
         const verb=fresh?'Get a fresh container':'Remove session'
         $(fresh?'#fresh':'#remove').onclick=()=>confirmAction(verb+' for '+r.project+'?',
           `<span class="which"><b>${text(r.path)}</b><code>${r.name}</code></span>`+(fresh?'The current container is deleted once a new one is running.'+
-            (!on&&state.sessions.filter(s=>s.state==='running').length>=state.limits.running?' You’re at the running limit, so the longest-idle session will be stopped.':''):'This deletes the session’s container.')+
+            (!on&&full()?' You’re at the running limit, so the longest-idle session will be stopped.':''):'This deletes the session’s container.')+
           ' Running processes stop. Installed packages, databases and files outside the project are lost. Project files and shared agent history stay.',
           verb,()=>action({action:fresh?'freshenup':'checkout',name:r.name,id:r.id},made(fresh?'Fresh container started.':'Session removed.')))
       }
@@ -575,6 +587,7 @@ function renderHealth({sessions,storage,cleanup,t3}) {
   function metric(id,name,ok,yes,no) {
     return `<div class="metric"><span class="flex">${icon(id)}${name}</span><b class="${ok?'online':'warn'}"><span class="dot"></span>${ok?yes:no}</b></div>`
   }
+  const repair='Run the cathouse installer again. It repairs this and keeps your sessions.'
   const gib=n=>Number((n/2**30).toFixed(1))
   $('#metrics').innerHTML=metric('box','Incus',sessions,'Connected','Unavailable')+
     metric('time','Auto cleanup',cleanup,'Active','Inactive')+
@@ -583,9 +596,9 @@ function renderHealth({sessions,storage,cleanup,t3}) {
     <b>${storage?gib(storage.used)+' / '+gib(storage.total)+' GiB':'Unavailable'}</b></div>`+
     (storage?.total?`<progress aria-label="Storage used" value="${storage.used}" max="${storage.total}"></progress>`:'')
   for(const [bad,hint] of [
-    [!cleanup,'Enable the cathouse-clean timer or run cleanup here.'],
-    [t3&&!t3.ports,'Check the cathouse-ports service. Chat previews may be unavailable.'],
-    [sessions&&!storage,'Check the Incus storage pool and cathouse-base container.'],
+    [!cleanup,'Idle sessions won’t stop by themselves. '+repair],
+    [t3&&!t3.ports,'Dev servers in chats won’t show up in T3 Code. '+repair],
+    [sessions&&!storage,'Storage can’t be measured. '+repair],
     [storage?.total && storage.used/storage.total>.9,'Storage is almost full. Remove unused containers.'],
     [t3&&!t3.server,'Restart the T3 Code server to create a link.']
   ]) if(bad) $('#metrics').insertAdjacentHTML('beforeend',`<p class="warn">${hint}</p>`)
@@ -628,7 +641,7 @@ function showFields(form,info,keep=false) {
   let help
   if(gateway) help='Use your own router or proxy, such as CLIProxyAPI or LiteLLM. It needs '+(codex?'OpenAI’s Responses API':'Anthropic’s Messages API')+'. Addresses at localhost work.'
   else if(!plan) help=codex?'Use an OpenAI API key. API usage is billed separately from ChatGPT.':'Use an Anthropic API key. API usage is billed separately from your Claude plan.'
-  else help=(info.token?'You’re using a setup token.'+(info.login?' You also have a saved sign-in.':''):info.login?`You’re signed in with ${who}.`:`Sign in with your ${who} account. ${codex?'Codex':'Claude Code'} does this itself, so cathouse never sees your password.`)+
+  else help=(info.token?'You’re using a setup token. '+(info.login?'You also have a saved sign-in. Switching to it, or signing in again,':'Signing in')+' removes the token.':info.login?`You’re signed in with ${who}.`:`Sign in with your ${who} account. ${codex?'Codex':'Claude Code'} does this itself, so cathouse never sees your password.`)+
     (using?'':` ${info.login?'Using it':'Signing in'} removes the saved ${info.method==='api'?'API key':'gateway'}.`)
   const placeholder=info.set&&using?'Enter a replacement':'Required'
   const key=(name,required)=>`<label>${name}<input type="password" name="key" autocomplete="new-password" ${required?'required':''} maxlength="4096" placeholder="${required?placeholder:'Paste a token'}"></label>`
@@ -695,7 +708,7 @@ for(const form of $$('.provider')) {
     else if(stage==='checking') shown('<p>Checking the code…</p>')
     else if(stage==='failed') shown('<p class="warn"></p>',()=>box.querySelector('p').textContent=why)
     else if(stage==='done') {
-      shown(inUse?'<p>You’re signed in.</p>':`<p>You’re signed in, but something else was saved meanwhile and is still in use. To switch, choose ${claude?'Claude':'ChatGPT'} plan above, then “Use saved sign-in”.</p>`)
+      shown(inUse?'':`<p>You’re signed in, but something else was saved meanwhile and is still in use. To switch, choose ${claude?'Claude':'ChatGPT'} plan above, then “Use saved sign-in”.</p>`)
       active=false
       delete form.dataset.dirty
       task('Refreshing…',async()=>{await reload(); return inUse?'Signed in.'+applied():''})
@@ -717,19 +730,22 @@ for(const form of $$('.provider')) {
     if(stop) stop.onclick=()=>{form.querySelector('.problem').textContent=''; return step('cancel').then(show,e=>error(e.message,form))}
     if(signing) timer=setTimeout(watch,1500)
   }
-  const watch=()=>api('login/'+form.id).then(show,e=>e.lost?timer=setTimeout(watch,3000):show({state:'idle'}))
+  const watch=()=>api('login/'+form.id).then(show,e=>{
+    if(e.lost) timer=setTimeout(watch,3000)
+    else {show({state:'idle'}); error(e.message)}
+  })
   login.onclick=()=>{
     active=true
     task('Starting sign-in…',async()=>{show(await step('start',{rev:form.dataset.rev})); return ''},form)
   }
-  resume.push(watch)
+  watchers[form.id]=watch
 }
 const limits=$('#limitForm')
 limits.oninput=()=>limits.dataset.dirty='1'
 limits.onsubmit=e=>{
   e.preventDefault()
   const data={action:'limits',rev:limits.dataset.rev}
-  for(const [k,v] of new FormData(limits)) data[k]=Number(v)
+  for(const [k,v] of new FormData(limits)) data[k]=v===''?null:Number(v)
   action(data,'Limits saved.',()=>delete limits.dataset.dirty,limits)
 }
 task('',reload)

@@ -24,7 +24,7 @@ for c in incus git jq sqlite3 python3; do command -v "$c" >/dev/null || { echo "
 incus list </dev/null >/dev/null 2>&1 || { echo "Can't talk to Incus. Is it initialised, and are you in the incus-admin group?" >&2; exit 1; }
 
 mkdir -p "$APP" "$UNITS" "$(dirname "$ENVFILE")" "$T3_HOME/userdata" "$T3_HOME/claude"
-cp -r "$SRC/bin" "$SRC/shell" "$SRC/ui" "$APP/"
+cp -r "$SRC/bin" "$SRC/shell" "$SRC/ui" "$SRC/uninstall.sh" "$APP/"
 mkdir -p "$HOME/.local/bin"; ln -sf "$APP/bin/cathouse" "$HOME/.local/bin/cathouse"
 # Pi ships as a Node package. Its managed installer hoists dependencies into
 # the release directory, while a global npm install keeps them in the package.
@@ -98,14 +98,19 @@ fi
 
 if ! incus info cathouse-base </dev/null >/dev/null 2>&1; then
   echo "cathouse: Building the base container. This can take a few minutes..."
-  incus launch -q "$IMAGE" cathouse-base -c security.nesting=true -c boot.autostart=false </dev/null >/dev/null
+  for try in 1 2 3 4; do   # the image is a large download
+    incus launch -q "$IMAGE" cathouse-base -c security.nesting=true -c boot.autostart=false </dev/null >/dev/null && break
+    incus delete -f cathouse-base </dev/null >/dev/null 2>&1 || true
+    [ "$try" -lt 4 ] || { echo "Couldn't download the base container. Check your connection and run this again." >&2; exit 1; }
+    sleep 5
+  done
   trap 'echo "Base container failed; removing it." >&2; incus delete -f cathouse-base </dev/null' ERR
   for _ in $(seq 1 60); do incus exec cathouse-base -- getent hosts archive.ubuntu.com </dev/null >/dev/null 2>&1 && break; sleep 1; done
   incus exec cathouse-base --env U="$(id -un)" --env N="$(id -u)" --env H="$HOME" --env DEBIAN_FRONTEND=noninteractive -- bash -ec '
     old=$(id -nu "$N" 2>/dev/null || true); [ -z "$old" ] || userdel -r "$old" 2>/dev/null || true
     mkdir -p "$(dirname "$H")"; useradd -m -d "$H" -u "$N" -K UID_MIN=500 -s /bin/bash "$U"
-    apt-get update -qq
-    apt-get install -y -qq --no-install-recommends sudo git curl ca-certificates ripgrep python3 docker.io >/dev/null
+    apt-get -o Acquire::Retries=5 update -qq
+    apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends sudo git curl ca-certificates ripgrep python3 docker.io >/dev/null
     echo "$U ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/cathouse
     usermod -aG docker "$U"; apt-get clean' </dev/null
   incus stop cathouse-base </dev/null
@@ -121,7 +126,7 @@ if [ -n "$CODEX" ]; then
     trap 'incus stop -f cathouse-base </dev/null' ERR
     incus exec cathouse-base --env DEBIAN_FRONTEND=noninteractive -- bash -ec '
       apt-get -o Acquire::Retries=5 update -qq
-      apt-get install -y -qq --no-install-recommends apparmor bubblewrap zsh >/dev/null
+      apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends apparmor bubblewrap zsh >/dev/null
       apt-get clean' </dev/null
     incus stop cathouse-base </dev/null
     trap - ERR

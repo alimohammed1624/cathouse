@@ -79,6 +79,10 @@ if [ -x "$HOME/.local/share/cathouse/bin/pi-real" ]; then
   $C run "$W/plain" claude --version </dev/null >/dev/null; $C run "$W/plain" sleep 8 </dev/null & sleep 3
   check "won't swap agents under a running one" "$($C run "$W/plain" pi --version </dev/null 2>&1)" "another agent is still running"; wait $!
 fi
+check "commands take a project folder" "$(cd "$W/plain" && $C overnight . && incus config get "$($C name "folder:$W/plain")" user.cathouse.keep </dev/null; $C overnight "$W/plain" off)" "true"
+check "a missing session is explained" "$($C lightsout "$W" 2>&1; echo "exit=$?")" "there's no session for"
+check "a missing folder is explained" "$($C entertain "$W/nowhere" true 2>&1)" "there's no folder at"
+
 # A fresh container only replaces the old one once it runs, and keeps its settings.
 mkdir "$W/keeper"; k=$($C name "folder:$W/keeper"); $C run "$W/keeper" sudo touch /opt/mine </dev/null; "$C" overnight "$k"
 mv "$W/keeper" "$W/moved"
