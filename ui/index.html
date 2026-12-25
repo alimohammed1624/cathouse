@@ -295,12 +295,12 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
 <form id="claude" class="card pad provider" autocomplete="off">
 <div class="flex split"><h3 class="flex"><span class="logo"><svg aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 2v20M2 12h20M5 5l14 14M5 19 19 5M3 8l18 8M8 3l8 18M3 16l18-8M8 21l8-18"/></svg></span>Claude Code</h3><span class="current">Checking…</span></div>
 <label>Claude access method<select name="method" disabled><option value="plan">Claude plan</option><option value="api">Anthropic API key</option><option value="gateway">Own gateway</option></select></label>
-<div class="fields"></div><div class="signin" role="status" hidden></div><div class="save"><button type="button" class="solid login" hidden>Sign in with Claude</button><button class="solid submit" disabled>Save Claude access</button></div>
+<div class="fields"></div><div class="signin" role="status" tabindex="-1" hidden></div><div class="save"><button type="button" class="solid login" hidden>Sign in with Claude</button><button class="solid submit" disabled>Save Claude access</button></div>
 </form>
 <form id="codex" class="card pad provider" autocomplete="off">
 <div class="flex split"><h3 class="flex"><span class="logo"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="5"/><path d="m6 8 4 4-4 4m6 0h6"/></svg></span>Codex</h3><span class="current">Checking…</span></div>
 <label>Codex access method<select name="method" disabled><option value="plan">ChatGPT plan</option><option value="api">OpenAI API key</option><option value="gateway">Own gateway</option></select></label>
-<div class="fields"></div><div class="signin" role="status" hidden></div>
+<div class="fields"></div><div class="signin" role="status" tabindex="-1" hidden></div>
 <div class="save"><button type="button" class="solid login" hidden>Sign in with ChatGPT</button><button class="solid submit" disabled>Save Codex access</button></div>
 </form>
 </div>
@@ -390,7 +390,7 @@ async function api(path,data) {
   return value
 }
 let busy=false, state
-async function task(progress,work) {
+async function task(progress,work,form) {
   if (busy) return
   busy=true
   $('#alert').textContent=''
@@ -411,9 +411,10 @@ async function task(progress,work) {
     if(state) {   // show what's really there now
       try {
         await reload()
-        if(e.conflict) {
-          $$('form').forEach(form=>form.dataset.rev=revOf(form))
-          for(const [name,value] of Object.entries(state.limits)) {   // keep only what was edited here
+        if(e.conflict && form) {   // only this form: others keep their own protection
+          form.dataset.rev=revOf(form)
+          if(form.id!=='limitForm') showFields(form,state.models[form.id],true)
+          else for(const [name,value] of Object.entries(state.limits)) {   // keep only what was edited here
             const input=$('#limitForm').elements[name]
             if(input.value===input.defaultValue) input.value=value
             input.defaultValue=value
@@ -427,8 +428,10 @@ async function task(progress,work) {
     controls.forEach(b=>b.disabled=false)
     $('#clean').disabled=!state?.sessions
     $('#pair').disabled=!state?.t3?.server
-    if(!dialog.open && document.activeElement===document.body && focus!==document.body)
-      (focus.isConnected?focus:document.getElementById(focus.id)||$('#refresh')).focus({preventScroll:true})
+    if(!dialog.open && document.activeElement===document.body && focus!==document.body) {
+      const back=focus.isConnected?focus:document.getElementById(focus.id)
+      ;(back?.offsetParent?back:form?.elements.method||$('#refresh')).focus({preventScroll:true})
+    }
   }
 }
 const revOf = form => form.id==='limitForm' ? state.limitsRev : state.models[form.id].rev
@@ -447,7 +450,8 @@ async function reload() {
     if(!form.dataset.dirty) {
       form.elements.method.value=info.method
       form.dataset.rev=info.rev
-      showFields(form,info)
+      // Redraw only for news, so an open section or the keyboard's place isn't lost.
+      if(form.dataset.shown!==JSON.stringify(info)) showFields(form,info)
     }
   }
   renderOthers(next.models)
@@ -466,13 +470,13 @@ async function quiet() {
 }
 setInterval(quiet,15000)
 document.addEventListener('visibilitychange',quiet)
-function action(data,message,done) {
+function action(data,message,done,form) {
   return task('Working…',async()=>{
     const result=await api('action',data)
     if(done) done(result)
     await reload()
     return typeof message==='function'?message(result):message
-  })
+  },form)
 }
 $('#refresh').onclick=()=>task('Refreshing…',reload)
 $('#clean').onclick=()=>confirmAction('Run cleanup?',
@@ -493,7 +497,7 @@ function renderSessions(rooms,t3) {
   empty.hidden=!!rooms?.length
   if(!rooms) {
     $('#summary').textContent='Status unavailable'
-    empty.innerHTML=`${icon('box')}<h3>Can’t reach Incus</h3><p>Check that Incus is running and your account belongs to incus-admin, then refresh.</p>`
+    empty.innerHTML=`${icon('box')}<h3>Can’t reach Incus</h3><p>Restarting this computer usually fixes it. If it doesn’t, run the cathouse installer again. It repairs the setup and keeps your sessions.</p>`
     return
   }
   const running=rooms.filter(r=>r.state==='running').length
@@ -582,14 +586,16 @@ function renderOthers(models) {
     ? `Use what’s saved above: ${how.join(', and ')}.`
     : 'Can’t use plan sign-ins from Claude Code or Codex. Save an API key or gateway above, or sign in with the agent’s own command: <code>cathouse hookup ~/project '+(models.others[0]||'').toLowerCase()+'</code>'
 }
-function showFields(form,info) {
+function showFields(form,info,keep=false) {
+  const typed=keep?Object.fromEntries(new FormData(form)):{}
+  form.dataset.shown=JSON.stringify(info)
   const method=form.elements.method.value, codex=form.id==='codex'
   const plan=method==='plan', gateway=method==='gateway', using=info.method===method
   const button=form.querySelector('.login'), submit=form.querySelector('.submit'), who=codex?'ChatGPT':'Claude'
   let help
   if(gateway) help='Use your own router or proxy, such as CLIProxyAPI or LiteLLM. It needs '+(codex?'OpenAI’s Responses API':'Anthropic’s Messages API')+'. Addresses at localhost work.'
   else if(!plan) help=codex?'Use an OpenAI API key. API usage is billed separately from ChatGPT.':'Use an Anthropic API key. API usage is billed separately from your Claude plan.'
-  else help=(info.login?`You’re signed in with ${who}.`:`Sign in with your ${who} account. ${codex?'Codex':'Claude Code'} does this itself, so cathouse never sees your password.`)+
+  else help=(info.token?'You’re using a setup token.'+(info.login?' You also have a saved sign-in.':''):info.login?`You’re signed in with ${who}.`:`Sign in with your ${who} account. ${codex?'Codex':'Claude Code'} does this itself, so cathouse never sees your password.`)+
     (using?'':` ${info.login?'Using it':'Signing in'} removes the saved ${info.method==='api'?'API key':'gateway'}.`)
   const placeholder=info.set&&using?'Enter a replacement':'Required'
   const key=(name,required)=>`<label>${name}<input type="password" name="key" autocomplete="new-password" ${required?'required':''} maxlength="4096" placeholder="${required?placeholder:'Paste a token'}"></label>`
@@ -603,12 +609,13 @@ function showFields(form,info) {
   const token=form.querySelector('details')
   const label=()=>{
     const pasting=token?.open
-    submit.hidden=plan&&!pasting&&(using||!info.login)
+    submit.hidden=plan&&!pasting&&(!info.login||using&&!info.token)
     submit.textContent=plan?(pasting?'Save setup token':'Use saved sign-in'):`Save ${codex?'Codex':'Claude'} access`
     if(token) form.elements.key.required=!!pasting
   }
   if(token) token.ontoggle=label
   label()
+  for(const name of ['url','key']) if(typed[name] && form.elements[name]) form.elements[name].value=typed[name]
 }
 const applied = () => state.t3?' Restart T3 Code to apply it to chats.':''
 for(const form of $$('.provider')) {
@@ -620,17 +627,20 @@ for(const form of $$('.provider')) {
     if(!data.key) delete data.key
     action({...data,action:'model',provider:form.id,rev:form.dataset.rev},()=>'Access method saved.'+applied(),()=>{
       delete form.dataset.dirty
-      form.querySelector('.fields').replaceChildren()
-    })
+      delete form.dataset.shown
+    },form)
   }
   const box=form.querySelector('.signin'), login=form.querySelector('.login'), claude=form.id==='claude'
   let timer, active=false
   const step=(step,extra)=>api('action',{action:'login',provider:form.id,step,...extra})
   const shown=(html,then)=>{   // redraw only when it changes, so typing and focus survive
-    if(box.dataset.html!==html) {box.innerHTML=html; box.dataset.html=html; then?.()}
+    if(box.dataset.html===html) return
+    const inside=box.contains(document.activeElement)
+    box.innerHTML=html; box.dataset.html=html; then?.()
     box.hidden=!html
+    if(inside) (box.querySelector('a, input, button')||(login.offsetParent?login:box)).focus({preventScroll:true})
   }
-  function show({state:stage,link,code,error:why}) {
+  function show({state:stage,link,code,error:why,inUse}) {
     clearTimeout(timer)
     login.disabled=['waiting','ready','checking'].includes(stage)
     active=active||login.disabled
@@ -641,7 +651,7 @@ for(const form of $$('.provider')) {
     else if(stage==='checking') shown('<p>Checking the code…</p>')
     else if(stage==='failed') shown('<p class="warn"></p>',()=>box.querySelector('p').textContent=why)
     else if(stage==='done') {
-      shown('<p>You’re signed in.</p>')
+      shown(inUse?'<p>You’re signed in.</p>':'<p>You’re signed in, but something else was saved meanwhile and is still in use. Choose “Use saved sign-in” to switch.</p>')
       active=false
       delete form.dataset.dirty
       task('Refreshing…',async()=>{await reload(); return 'Signed in.'+applied()})
@@ -651,7 +661,10 @@ for(const form of $$('.provider')) {
       box.querySelector('a').href=link
       if(!claude) {box.querySelector('.code').textContent=code; return}
       const paste=box.querySelector('.paste')
-      const send=()=>step('code',{code:paste.value}).then(show,e=>error(e.message))
+      const send=()=>{
+        $('#alert').textContent=''
+        step('code',{code:paste.value}).then(show,e=>{error(e.message); paste.focus()})
+      }
       box.querySelector('.send').onclick=send
       paste.oninput=e=>e.stopPropagation()
       paste.onkeydown=e=>{if(e.key==='Enter') {e.preventDefault(); send()}}
@@ -663,8 +676,7 @@ for(const form of $$('.provider')) {
   const watch=()=>api('login/'+form.id).then(show,()=>{timer=setTimeout(watch,3000)})
   login.onclick=()=>{
     active=true
-    $('#alert').textContent=''
-    step('start').then(show,e=>error(e.message))
+    task('Starting sign-in…',async()=>{show(await step('start',{rev:form.dataset.rev})); return ''},form)
   }
   watch()   // picks up a sign-in that was started before a reload
 }
@@ -674,7 +686,7 @@ limits.onsubmit=e=>{
   e.preventDefault()
   const data={action:'limits',rev:limits.dataset.rev}
   for(const [k,v] of new FormData(limits)) data[k]=Number(v)
-  action(data,'Limits saved.',()=>delete limits.dataset.dirty)
+  action(data,'Limits saved.',()=>delete limits.dataset.dirty,limits)
 }
 task('',reload)
 </script>

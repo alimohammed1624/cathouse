@@ -136,7 +136,7 @@ sync_gateways() { # container
 }
 
 create() { # container thread-id
-  q copy "$BASE" "$1" -c user.cathouse.thread="$2" -c boot.autostart=false -c limits.cpu="${CATHOUSE_CPU:-2}" \
+  q copy "$BASE" "$1" -c user.cathouse.thread="$2" ${CATHOUSE_EXTRA:+-c user.cathouse.extra=true} -c boot.autostart=false -c limits.cpu="${CATHOUSE_CPU:-2}" \
     -c limits.memory="${CATHOUSE_MEM:-2GiB}" || return 1
   q config device override "$1" root size="${CATHOUSE_DISK:-10GiB}" || return 1
   [ ! -e "$DB" ] || q config device add "$1" t3 proxy bind=instance listen="tcp:127.0.0.1:$T3_PORT" connect="tcp:127.0.0.1:$T3_PORT"
@@ -163,8 +163,9 @@ chat_state() { # container thread-id -> archived-seconds deleted idle-seconds bu
 }
 
 make_room() { # stop the longest-idle container if the limit is reached
+  [ -z "${CATHOUSE_EXTRA:-}" ] || return 0   # a short-lived sign-in, which doesn't count
   local n tid a d idle busy pick best
-  while [ "$(incus list '^cathouse-[0-9a-f]{12}$' status=running -c n -f csv </dev/null | wc -l)" -ge "$MAX" ]; do
+  while [ "$(incus list '^cathouse-[0-9a-f]{12}$' status=running -c user.cathouse.extra -f csv </dev/null | grep -vc true)" -ge "$MAX" ]; do
     pick=''; best=-1
     while IFS=, read -r n tid; do
       [ -n "$tid" ] || continue
