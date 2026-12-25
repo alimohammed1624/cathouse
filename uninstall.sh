@@ -59,6 +59,7 @@ for unit in $units cathouse-clean.service; do
   rm -f "$HOME/.config/systemd/user/$unit"
 done
 systemctl --user daemon-reload
+systemctl --user reset-failed 'cathouse*' 2>/dev/null || true
 if command -v incus >/dev/null 2>&1; then
   for name in $(incus list '^cathouse-(old-)?[0-9a-f]{12}$|^cathouse-base$' -c n -f csv </dev/null); do incus delete -f "$name" </dev/null; done
 fi

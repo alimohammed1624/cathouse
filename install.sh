@@ -116,7 +116,7 @@ get_source() {
   src=$(cd "$(dirname "$0")" && pwd)
   if [ ! -f "$src/setup.sh" ] || [ ! -f "$src/bin/cathouse" ]; then
     tmp=$(mktemp -d); trap 'rm -rf "${tmp:?}"' EXIT
-    curl -fsSL --retry 6 --retry-delay 2 --retry-all-errors "https://codeload.github.com/$REPO/tar.gz/${CATHOUSE_REF:-main}" -o "$tmp/cathouse.tar.gz" ||
+    curl -fsSL --retry 6 --retry-delay 2 --retry-all-errors --speed-limit 2000 --speed-time 20 "https://codeload.github.com/$REPO/tar.gz/${CATHOUSE_REF:-main}" -o "$tmp/cathouse.tar.gz" ||
       die "couldn't download cathouse. Check your connection and run this again."
     mkdir "$tmp/src"; tar -xzf "$tmp/cathouse.tar.gz" -C "$tmp/src" --strip-components=1; src=$tmp/src
   fi
@@ -171,7 +171,7 @@ mac() {
 # Downloads to a file, picking up where it left off if the connection drops.
 fetch() { # address file
   n=0
-  until curl -fsSL -C - --retry 3 --connect-timeout 20 "$1" -o "$2"; do
+  until curl -fsSL -C - --retry 3 --connect-timeout 20 --speed-limit 2000 --speed-time 20 "$1" -o "$2"; do   # gives up on one that stalls
     n=$((n + 1)); [ "$n" -lt 6 ] || return 1
     sleep 3
   done
@@ -187,6 +187,7 @@ pi_node() {
     case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; *) die "Pi needs Node on this architecture." ;; esac
     node_url=https://nodejs.org/dist/latest-v24.x
     file=$(curl -fsSL "$node_url/SHASUMS256.txt" | awk "/linux-$arch.tar.gz\$/ {print \$2}")
+    say "Downloading Node for Pi..."
     get=$(mktemp -d)
     mkdir -p "$dir" && fetch "$node_url/$file" "$get/node.tar.gz" && tar -xzf "$get/node.tar.gz" -C "$dir" --strip-components=1 || { rm -r "$get"; return 1; }
     rm -r "$get"

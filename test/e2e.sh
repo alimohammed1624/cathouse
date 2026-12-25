@@ -82,6 +82,12 @@ if [ -x "$HOME/.local/share/cathouse/bin/pi-real" ]; then
 fi
 mkdir "$W/doomed"; $C run "$W/doomed" true </dev/null; rmdir "$W/doomed"
 check "a deleted folder's session can be removed" "$($C checkout "$W/doomed" 2>&1; $C lineup | grep -c doomed)" "0"
+check "won't create a session on /tmp" "$(mkdir -p "/tmp/p$X"; $C warmup "tmp$X" "/tmp/p$X" 2>&1; rmdir "/tmp/p$X")" "can't be shared"
+mkdir "$W/elsewhere"; ln -s "$(readlink -f "$(command -v claude)")" "$W/elsewhere/claude"; mv "${C%/*}/claude-real" "$W/claude-real"; ln -s "$W/elsewhere/claude" "${C%/*}/claude-real"
+check "finds Claude wherever it was installed" "$($C run "$W/plain" claude --version </dev/null 2>&1; T3CODE_THREAD_ID= "${C%/*}/claude" --version)" "Claude Code"
+rm "${C%/*}/claude-real"
+check "says when an agent wasn't installed" "$($C run "$W/plain" claude </dev/null 2>&1)" "wasn't here when cathouse was set up"
+mv "$W/claude-real" "${C%/*}/claude-real"
 check "wrong usage has its own exit code" "$($C keep "$W/plain" maybe 2>/dev/null; echo "exit=$?")" "exit=2"
 check "commands take a project folder" "$(cd "$W/plain" && $C overnight . && incus config get "$($C name "folder:$W/plain")" user.cathouse.keep </dev/null; $C overnight "$W/plain" off)" "true"
 check "a missing session is explained" "$($C lightsout "$W" 2>&1; echo "exit=$?")" "there's no session for"
@@ -169,6 +175,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", 4322), H).serve_forever()
 E
 S=$(date '+%F %T'); $C run "$W/stream" sh -c 'setsid python3 s.py >/dev/null 2>&1 & sleep 1' </dev/null
 for _ in {1..20}; do u=$(journalctl --user -u cathouse-ports -o cat --no-pager --since "$S" | sed -n "s/.*port 4322 is at //p" | tail -1); [ -n "$u" ] && break; sleep .5; done
+check "lineup shows where a dev server is" "$($C lineup | grep /stream)" "${u#http://}"
 curl -sN -m 14 "$u" >/dev/null & sleep 9; CATHOUSE_IDLE=6 "$C" clean >/dev/null
 check "a preview that's still streaming isn't idle" "$($C lineup | grep /stream)" "running"
 wait $!; "$C" rm "$W/stream"

@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Makes dev servers inside chats' containers show up in T3 Code.
+"""Makes dev servers inside sessions reachable from this computer, and show up in T3 Code under the right chat.
 
 T3 Code links a listening port to a chat by reading T3CODE_THREAD_ID from the process that owns it. So for each
 port a container listens on, this runs a small forwarder on this computer with that variable set. It uses the same
@@ -72,9 +72,10 @@ async def forward(port, path, used):
 def watch():
     sockets = RUN / "ports"; sockets.mkdir(mode=0o700, parents=True, exist_ok=True)
     running = {}   # (container, port) -> forwarder
+    for note in sockets.glob("*.at"): note.unlink()   # what `cathouse lineup` shows
     def close(key):
         running.pop(key).kill(); incus("config", "device", "remove", key[0], f"port{key[1]}")
-        (sockets / f"{key[0]}-{key[1]}").unlink(missing_ok=True)
+        for end in ("", ".at"): (sockets / f"{key[0]}-{key[1]}{end}").unlink(missing_ok=True)
     while True:
         try:
             wanted = {}
@@ -93,6 +94,7 @@ def watch():
                 if r.returncode: print(f"{name}: port {port}: {r.stderr.strip()}", flush=True); continue
                 here = free_port(port)
                 running[name, port] = subprocess.Popen([__file__, "forward", str(here), path, RUN / name / "used"], env={**os.environ, "T3CODE_THREAD_ID": thread}, start_new_session=True)
+                (sockets / f"{name}-{port}.at").write_text(f"{here}\n")
                 print(f"{name}: port {port} is at http://localhost:{here}", flush=True)
         except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error: print(f"cathouse-ports: {error}", file=sys.stderr, flush=True)
         time.sleep(3)

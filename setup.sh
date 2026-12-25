@@ -29,7 +29,15 @@ cp -r "$SRC/bin" "$SRC/shell" "$SRC/ui" "$SRC/uninstall.sh" "$APP/"
 mkdir -p "$HOME/.local/bin"; ln -sf "$APP/bin/cathouse" "$HOME/.local/bin/cathouse"
 # Pi ships as a Node package. Its managed installer hoists dependencies into
 # the release directory, while a global npm install keeps them in the package.
-rm -f "$APP/bin/"{pi-real,pi-node,pi-package,opencode-real}
+rm -f "$APP/bin/"{claude-real,pi-real,pi-node,pi-package,opencode-real}
+if [ -n "$CLAUDE" ]; then
+  if [ "$(head -c 4 "$(readlink -f "$CLAUDE")")" = $'\x7fELF' ]; then
+    ln -s "$CLAUDE" "$APP/bin/claude-real"   # not where it points now, as updates change that
+  else
+    echo "Skipping Claude Code, because it isn't the native version. Install that with:  curl -fsSL https://claude.ai/install.sh | bash" >&2
+    CLAUDE=
+  fi
+fi
 if [ -n "$PI" ]; then
   entry=$(readlink -f "$PI")
   managed=${entry%/bin/pi}/install
@@ -173,9 +181,10 @@ Restart=on-failure
 [Install]
 WantedBy=default.target
 E
+fi
 cat >"$UNITS/cathouse-ports.service" <<E
 [Unit]
-Description=Show dev servers from chats' containers in T3 Code
+Description=Make dev servers in sessions reachable from this computer
 [Service]
 Environment=CATHOUSE_T3_PORT=$PORT CATHOUSE_BIND=${CATHOUSE_BIND:-127.0.0.1} CATHOUSE_PORTS=${CATHOUSE_PORTS:-}
 ExecStart=$APP/bin/cathouse-ports
@@ -183,7 +192,6 @@ Restart=on-failure
 [Install]
 WantedBy=default.target
 E
-fi
 cat >"$UNITS/cathouse-clean.service" <<E
 [Unit]
 Description=Stop idle containers, and remove those of archived or deleted chats
@@ -217,8 +225,6 @@ systemctl --user daemon-reload
 systemctl --user enable -q cathouse-ui.service
 systemctl --user restart cathouse-ui.service
 systemctl --user enable -q --now cathouse-clean.timer
-if [ -n "$T3" ]; then
-  systemctl --user enable -q --now cathouse.service
-  systemctl --user enable -q cathouse-ports.service
-  systemctl --user restart cathouse-ports.service   # so an upgrade takes effect
-fi
+systemctl --user enable -q cathouse-ports.service
+systemctl --user restart cathouse-ports.service   # so an upgrade takes effect
+[ -z "$T3" ] || systemctl --user enable -q --now cathouse.service

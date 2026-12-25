@@ -153,6 +153,9 @@ worktree. The other commands take the same folder, or a session name from `catho
 cathouse visit ~/code/my-app
 ```
 
+If an agent starts a dev server, open it in your browser as usual. When two sessions use the same port, the
+second gets the next free one. `cathouse lineup` shows each session's addresses.
+
 ## The morning after
 
 | | Container stopped | Container removed |
@@ -256,7 +259,7 @@ agent there. Apps connect through small wrappers that send each session's work i
 | `shell/git` | Git inside containers. Stops one session from unregistering another's worktree. |
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
 | `bin/cathouse-ui`, `ui/` | The front desk page. |
-| `bin/cathouse-ports` | Makes dev servers inside containers show up in T3 Code, under the right chat. |
+| `bin/cathouse-ports` | Makes dev servers inside containers reachable from your browser, and show up in T3 Code under the right chat. |
 | `install.sh` | Prepares the system, then runs `setup.sh`. |
 | `setup.sh` | Builds the base container and sets up the services. |
 | `uninstall.sh` | Takes it all away again. |

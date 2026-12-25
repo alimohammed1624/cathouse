@@ -30,8 +30,8 @@ T3_PORT=${CATHOUSE_T3_PORT:-3780}
 T3_HOME=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}
 DB=$T3_HOME/userdata/statev2.sqlite
 export CLAUDE_CONFIG_DIR=$T3_HOME/claude   # never the caller's own, or history would move with it
-CLAUDE=${CATHOUSE_REAL_CLAUDE:-$HOME/.local/bin/claude}
 BIN=$(dirname "$(readlink -f "$0")")
+CLAUDE=${CATHOUSE_REAL_CLAUDE:-$BIN/claude-real}
 CODEX=$BIN/codex-real
 BASE=cathouse-base/ready
 [ ! -x "$CODEX" ] || BASE=cathouse-base/codex
@@ -221,7 +221,7 @@ networked() { # container
   if [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ]; then
     halt "$1"; die "Linux's limit on file watchers is too low to run this many containers. Run the installer again to raise it."; return 1
   fi
-  incus exec "$1" -- sh -c 'head -c 65536 /dev/zero >/var/tmp/.room && rm /var/tmp/.room' </dev/null >/dev/null 2>&1 || {
+  incus exec "$1" -- sh -c 'head -c 8388608 /dev/zero >/var/tmp/.room && rm /var/tmp/.room' </dev/null >/dev/null 2>&1 || {
     halt "$1"; die "the storage for containers is full. Remove sessions you don't need with:  cathouse checkout <session>"; return 1; }
   echo "cathouse: $1 has no network yet" >&2
 }
@@ -319,7 +319,8 @@ folder_of() { # session -> the project folder it was started with
 }
 run_on() { # folder [cmd...]; a folder always gets the same container, so its own checkout is safe to use
   local cwd; cwd=$(folder "$1") || return 1; shift
-  case $cwd/ in /tmp/*|/run/*|/dev/*) cwd=${cwd#/}; die "folders in /${cwd%%/*} can't be shared, because each container has its own. Use one elsewhere."; return 1 ;; esac
+  case ${1:-} in claude|codex|pi|opencode)
+    [ -x "$BIN/$1-real" ] || { die "$1 wasn't here when cathouse was set up. Install it, then run the cathouse installer again."; return 1; } ;; esac
   export CATHOUSE_ALLOW_SHARED=1 CODEX_HOME="$T3_HOME/codex"
   [ $# -gt 0 ] || set -- /bin/bash
   if [ "$1" = codex ] && [ -n "${CATHOUSE_CODEX_URL:-}" ]; then
@@ -344,12 +345,13 @@ refresh() { # container; keeps the old one until the new one is running
   fi
 }
 lineup() {
-  local n state mem cwd
-  { echo "SESSION|STATE|MEMORY|PROJECT"
+  local n state mem cwd f ports
+  { echo "SESSION|STATE|MEMORY|DEV SERVERS|PROJECT"
     while IFS=$'\t' read -r n state mem cwd; do
       if [[ $cwd == "$T3_HOME"/worktrees/* ]]; then cwd=${cwd#"$T3_HOME/worktrees/"}; cwd=${cwd%-????????????????}; fi
       cwd=${cwd/#"$HOME"/\~}
-      echo "$n|$state|$mem|$cwd"
+      ports=; for f in "$RUN/ports/$n-"*.at; do [ ! -e "$f" ] || ports+="${ports:+ }localhost:$(<"$f")"; done
+      echo "$n|$state|$mem|${ports:--}|$cwd"
     done < <(incus list '^cathouse-[0-9a-f]{12}$' -f json </dev/null | jq -r '.[] | [.name, (.status | ascii_downcase),
       (.state.memory.usage // 0 | if . > 0 then "\(. / 1048576 | floor)MiB" else "-" end), .config["user.cathouse.cwd"] // "-"] | join("\t")')
   } | column -t -s '|'
@@ -359,6 +361,7 @@ folder() { # path -> its full path, if it can be shared
   local path
   [ -d "$1" ] && path=$(realpath -e "$1") || { die "there's no folder at $1"; return 1; }
   ! holds_home "$path" || { die "that would share your whole home folder, with everything in it. Choose a project folder inside it."; return 1; }
+  case $path/ in /tmp/*|/run/*|/dev/*) path=${path#/}; die "folders in /${path%%/*} can't be shared, because each container has its own. Use one elsewhere."; return 1 ;; esac
   echo "$path"
 }
 holds_home() { local home; [ "$1" != / ] || return 0; for home in "$HOME" $MAC; do case $home/ in "${1%/}"/*) return 0 ;; esac; done; return 1; }

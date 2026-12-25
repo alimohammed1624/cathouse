@@ -12,7 +12,7 @@ import sys
 args = sys.argv[1:]
 thread = os.getenv("T3CODE_THREAD_ID")
 if not thread:
-    real = os.getenv("CATHOUSE_REAL_CLAUDE", str(Path.home() / ".local/bin/claude"))
+    real = os.getenv("CATHOUSE_REAL_CLAUDE", str(Path(__file__).resolve().with_name("claude-real")))
     os.execv(real, [real, *args])
 
 # T3 resumes even a first turn that never reached Claude. Only retry that ID as new.
