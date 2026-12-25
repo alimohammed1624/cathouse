@@ -279,8 +279,13 @@ def action(data):
 
 EXCHANGE = """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in · cathouse</title><p role="status">Opening the front desk…</p>
+<title>Sign in · cathouse</title>
+<style nonce="NONCE">html{color-scheme:dark;background:#211b20;color:#fff2dc;font:16px/1.5 system-ui,sans-serif}
+html.light{color-scheme:light;background:#f8f4eb;color:#37212b}body{display:grid;place-items:center;min-height:90vh}</style>
+<p role="status">Opening the front desk…</p>
 <script nonce="NONCE">
+document.documentElement.classList.toggle('light', localStorage.theme === 'light' ||
+  (localStorage.theme === 'system' && matchMedia('(prefers-color-scheme:light)').matches))
 const token = location.hash.slice(1)
 history.replaceState(null, '', '/login')
 fetch('/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token})})
