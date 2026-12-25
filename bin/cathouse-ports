@@ -41,13 +41,23 @@ def stop_server(name, port):
     incus("exec", name, "--", "sh", "-c", f"ss -Hltnp 'sport = :{port}' | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u | xargs -r kill")
     print(f"{name}: port {port} stopped from T3 Code", flush=True)
 
+def addresses():
+    """Where to listen. "localhost" may mean either kind of address, so take both, or another program could have the second."""
+    if BIND != "127.0.0.1": return [BIND]
+    with socket.socket(socket.AF_INET6) as s:
+        try: s.bind(("::1", 0)); return [BIND, "::1"]
+        except OSError: return [BIND]
+
+def taken(address, port):
+    with socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try: s.bind((address, port)); return False
+        except OSError: return True
+
 def free_port(wanted):
     ports = range(PORTS[0], PORTS[1] + 1) if PORTS else range(wanted, min(wanted + 200, 65536))
     for port in ports:
-        with socket.socket() as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try: s.bind((BIND, port)); return port
-            except OSError: continue
+        if not any(taken(address, port) for address in addresses()): return port
     raise RuntimeError(f"no free port near {wanted}")
 
 async def forward(port, path, used):
@@ -67,7 +77,7 @@ async def forward(port, path, used):
         except OSError: writer.close(); return
         await asyncio.gather(pipe(reader, up_writer), pipe(up_reader, writer))
         up_writer.close(); writer.close()
-    async with await asyncio.start_server(client, BIND, port) as server: await server.serve_forever()
+    async with await asyncio.start_server(client, addresses(), port) as server: await server.serve_forever()
 
 def watch():
     sockets = RUN / "ports"; sockets.mkdir(mode=0o700, parents=True, exist_ok=True)

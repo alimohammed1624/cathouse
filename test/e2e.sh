@@ -82,6 +82,7 @@ if [ -x "$HOME/.local/share/cathouse/bin/pi-real" ]; then
 fi
 mkdir "$W/doomed"; $C run "$W/doomed" true </dev/null; rmdir "$W/doomed"
 check "a deleted folder's session can be removed" "$($C checkout "$W/doomed" 2>&1; $C lineup | grep -c doomed)" "0"
+check "won't share this computer's system folders" "$(for d in /etc /var /usr/bin /boot; do $C run $d true </dev/null 2>&1; done | grep -c "can't be shared")" "4"
 check "won't create a session on /tmp" "$(mkdir -p "/tmp/p$X"; $C warmup "tmp$X" "/tmp/p$X" 2>&1; rmdir "/tmp/p$X")" "can't be shared"
 mkdir "$W/elsewhere"; ln -s "$(readlink -f "$(command -v claude)")" "$W/elsewhere/claude"; mv "${C%/*}/claude-real" "$W/claude-real"; ln -s "$W/elsewhere/claude" "${C%/*}/claude-real"
 check "finds Claude wherever it was installed" "$($C run "$W/plain" claude --version </dev/null 2>&1; T3CODE_THREAD_ID= "${C%/*}/claude" --version)" "Claude Code"
@@ -234,6 +235,15 @@ check "a preview that's still streaming isn't idle" "$($C lineup | grep /stream)
 wait $!; "$C" rm "$W/stream"
 check "history stays put, whatever the caller's own Claude folder" "$(CLAUDE_CONFIG_DIR=$W/other $C run "$W/plain" sh -c 'echo $CLAUDE_CONFIG_DIR; ls -d '"$W/other" </dev/null 2>&1)" "$B/claude
 ls: cannot access"
+python3 -c 'import http.server,socket
+class S(http.server.HTTPServer): address_family = socket.AF_INET6
+S(("::1", 4331), http.server.BaseHTTPRequestHandler).serve_forever()' >/dev/null 2>&1 & own=$!; mkdir "$W/both"; echo from-the-session >"$W/both/index.html"
+$C run "$W/both" sh -c 'setsid python3 -m http.server 4331 >/dev/null 2>&1 & sleep 1' </dev/null
+for _ in {1..20}; do u=$($C lineup | grep /both | grep -o 'localhost:[0-9]*'); [ -n "$u" ] && break; sleep .5; done; sleep 1
+check "a dev server never gets an address that's yours" "$u $(curl -s -m 3 "$u")" "localhost:4332 from-the-session"
+kill $own; "$C" rm "$W/both"
+printf 'ANTHROPIC_MODEL=last-line' | cat "$HOME/.config/cathouse/env" - >"$W/noeol"
+check "reads a settings file without a final newline" "$(CATHOUSE_ENV=$W/noeol $C run "$W/plain" sh -c 'echo $ANTHROPIC_MODEL' </dev/null 2>&1)" "last-line"
 mkdir "$W/a,b"; $C run "$W/a,b" true </dev/null
 check "lists folders with commas as they are" "$($C lineup)" "/a,b"
 f=$($C name "folder:$W/a,b"); $C run "$W/a,b" sudo touch /opt/mine </dev/null

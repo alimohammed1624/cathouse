@@ -26,7 +26,7 @@ if grep -qsE '^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN=)' "$ENVFILE" || [ -e "${CATH
   for k in $(compgen -e); do case $k in *_MODEL) ;; ANTHROPIC_*|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_*) unset "$k" ;; esac; done
 fi
 if [ -r "$ENVFILE" ]; then
-  while IFS= read -r kv; do
+  while IFS= read -r kv || [ -n "$kv" ]; do
     case $kv in \#*|"") ;; CATHOUSE_*=*) k=${kv%%=*}; [ -n "${!k:-}" ] || export "$kv" ;; *=*) export "$kv" ;; esac
   done <"$ENVFILE"
 fi
@@ -81,8 +81,10 @@ private() { # full path -> why it can't be shared, if it can't
   for own in "$T3_HOME" "$HOME/.config/cathouse"; do
     [[ $1/ != "$own"/* && $own/ != "$1"/* ]] || { echo "that folder holds cathouse's saved keys and every session's history. Choose a project folder."; return; }
   done
+  case $1 in "$HOME"/*|"${MAC:-$HOME}"/*|/var/www/?*|/usr/src/?*|/usr/local/src/?*) return ;; esac
   own=${1#/}; own=${own%%/*}
-  case $own in tmp|run|dev) echo "folders in /$own can't be shared, because each container has its own. Use one elsewhere." ;; esac
+  case $own in tmp|run|dev|etc|usr|var|boot|root|proc|sys|bin|sbin|lib*)   # sharing one would put this computer's own under the container's system
+    echo "folders in /$own can't be shared, because each container has its own. Use one elsewhere." ;; esac
 }
 # What a session can see: the whole repository its folder is in, unless that takes in something private. Decided when it's
 # created and never widened later, for example because someone turned a folder above it into a repository.
@@ -102,6 +104,7 @@ mounts_for() { # cwd container -> lines of: device, source, path in container, r
   printf 'gitcli\t%s\t/usr/local/bin/git\ttrue\n' "$(dirname "$BIN")/shell/git"
   while IFS= read -r f; do
     g=$(git -C "${f%/.git}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+    [ -z "$(private "$g")" ] || continue
     for s in "$root" "${seen[@]}"; do case $g/ in "$s"/*) continue 2 ;; esac; done
     seen+=("$g"); printf 'git%s\t%s\t%s\tfalse\n' "$i" "$g" "$g"; i=$((i + 1))
   done < <(find "$root" -maxdepth 3 -name .git -type f 2>/dev/null | awk '{print length, $0}' | sort -n | cut -d' ' -f2-)
@@ -261,6 +264,7 @@ storage_full() {
   incus query "/1.0/storage-pools/$pool/resources" </dev/null | jq -e '.space | .total - .used < ([.total / 20, 1073741824] | min)' >/dev/null   # btrfs runs out a little before it says so
 }
 
+ending() { ! pgrep -u "$(id -u)" -f "^incus exec $1 " >/dev/null || note "this stops what was running in it"; }   # container
 failed() { ! storage_full || set -- "$FULL"; die "$1"; }   # what went wrong, unless full storage explains it
 
 # Without its DNS service a container looks healthy but reaches nothing. That's also how Linux's limit on file watchers shows up.
@@ -441,7 +445,7 @@ case ${1:-} in
   run|entertain) shift; [ $# -gt 0 ] || bad "which folder?"; run_on "$@" ;;
   ls|lineup) lineup ;;
   start|warmup)
-    [ -n "${2:-}" ] || bad "which session? Give it a name and a project folder."
+    [ -n "${2:-}" ] || bad "which project folder?"
     if [ -n "${3:-}" ]; then start "$2" "$3"
     elif [ -d "$2" ]; then cwd=$(folder "$2"); CATHOUSE_ALLOW_SHARED=1 start "folder:$cwd" "$cwd"   # the one entertain uses
     else
@@ -453,8 +457,8 @@ case ${1:-} in
     case ${3:-on} in on) on=true ;; off) on=false ;; *) bad "that's either on or off." ;; esac
     n=$(session "${2:-}"); q config set "$n" user.cathouse.keep="$on" ;;
   stop|lightsout) n=$(session "${2:-}"); halt "$n" ;;
-  fresh|freshenup) n=$(session "${2:-}"); refresh "$n" ;;
-  rm|checkout) n=$(session "${2:-}"); exec 9>"$RUN/$n.lock"; flock 9; q delete -f "$n"; rm -rf "${RUN:?}/$n" "$RUN/$n.seen" ;;
+  fresh|freshenup) n=$(session "${2:-}"); ending "$n"; refresh "$n" ;;
+  rm|checkout) n=$(session "${2:-}"); ending "$n"; exec 9>"$RUN/$n.lock"; flock 9; q delete -f "$n"; rm -rf "${RUN:?}/$n" "$RUN/$n.seen" ;;
   clean|housekeeping) clean ;;
   name) [ -n "${2:-}" ] || bad "which session?"; name_of "$2"; echo ;;
   exec) shift; [ $# -gt 2 ] || bad "exec needs a session, a folder and a command."; run_in "$@" ;;
