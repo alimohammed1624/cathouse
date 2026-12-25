@@ -64,7 +64,7 @@ curl -fsSL https://raw.githubusercontent.com/alimohammed1624/cathouse/main/insta
 
 The installer lists any system changes and asks before using sudo. It then asks for your
 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) address and key, and finishes with a
-link that connects T3 Code. Run it again to upgrade.
+link that connects T3 Code. It takes about four minutes. Run it again to upgrade.
 
 <details>
 <summary><strong>What it changes on your computer</strong></summary>
