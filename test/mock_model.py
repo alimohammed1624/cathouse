@@ -7,7 +7,7 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def out(self, body, kind="application/json"):
         self.send_response(200); self.send_header("content-type", kind); self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
-    def do_GET(self): self.out(b'{"data":[]}')
+    def do_GET(self): self.out(b'{"data":[{"id":"claude-sonnet-5-6"},{"id":"gpt-6.3-astra"}]}')
     def openai(self, req):
         items = req["input"]
         last = next(m for m in reversed(items) if m.get("role") != "developer")
@@ -16,7 +16,10 @@ class H(BaseHTTPRequestHandler):
         ident = uuid.uuid4().hex
         session = re.search(r"session ID (\d+)", str(last.get("output", "")))
         if command or session:
-            if session:
+            tool = next((t["name"] for t in req.get("tools", []) if t.get("name") in ("bash", "shell")), None)
+            if command and tool:
+                name, args = tool, {"command": command[-1]}
+            elif session:
                 name = "write_stdin"
                 args = {"session_id": int(session[1]), "chars": "from-stdin\n", "yield_time_ms": 1000}
             else:
@@ -45,11 +48,17 @@ class H(BaseHTTPRequestHandler):
         msgs = [m for m in req.get("messages", []) if m["role"] == "user"]
         last = msgs[-1]["content"] if msgs else ""
         results = [b for b in last if b.get("type") == "tool_result"] if isinstance(last, list) else []
-        runs = re.findall(r"^RUN: (.+)$", text(last), re.M); has_bash = any(t.get("name") == "Bash" for t in req.get("tools", []))
+        runs = re.findall(r"^RUN: (.+)$", text(last), re.M); bash = next((t["name"] for t in req.get("tools", []) if t.get("name", "").lower() in ("bash","shell")), None)
+        if "NEED_IMAGE" in text(last) and not any(b.get("type") == "image" for b in last if isinstance(b, dict)):
+            runs = []
+        write = re.search(r"^WRITE: (\S+) (.+)$", text(last), re.M)
         if results:
             c = results[0].get("content", ""); block = {"type": "text", "text": "RESULT: " + text(c)}
-        elif runs and has_bash:
-            block = {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:20], "name": "Bash", "input": {"command": runs[-1], "description": "Run the test command"}}
+        elif write and any(t.get("name") == "write" for t in req.get("tools", [])):
+            block = dict(type="tool_use", id="toolu_" + uuid.uuid4().hex[:20], name="write",
+                         input=dict(path=write[1], content=write[2]))
+        elif runs and bash:
+            block = {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:20], "name": bash, "input": {"command": runs[-1]} if bash == "shell" else {"command": runs[-1], "description": "Run the test command"}}
         else:
             seen = re.findall(r"CODEWORD-\w+", json.dumps(msgs)); block = {"type": "text", "text": "SEEN: " + ",".join(dict.fromkeys(seen))}
         stop = "tool_use" if block["type"] == "tool_use" else "end_turn"

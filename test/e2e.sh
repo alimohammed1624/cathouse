@@ -61,6 +61,7 @@ check "a chat can't go over its disk limit" "$(incus exec "$n" -- sh -c 'falloca
 check "the limit stops an idle chat to make room" "$(CATHOUSE_MAX_RUNNING=2 $C stop "e2e-multi-$X"; CATHOUSE_MAX_RUNNING=2 $C start "e2e-multi-$X" "$W/multi" 2>&1; incus list '^cathouse-' status=running -c n -f csv </dev/null | wc -l | sed 's/^/running=/')" "running=2"
 "$C" allnighter "$n"; CATHOUSE_IDLE=0 "$C" clean >/dev/null; check "an all-nighter isn't stopped when idle" "$(incus config get "$n" user.cathouse.keep </dev/null) $(state "e2e-multi-$X")" "true RUNNING"; "$C" allnighter "$n" off
 check "a shell opens inside the container" "$(echo 'hostname; exit' | "$C" slipinto "$n" 2>/dev/null)" "$n"
+"$C" rm "e2e-multi-$X"
 mkdir "$W/plain"; p=$($C name "folder:$W/plain")
 check "runs on a plain folder, outside T3 Code" "$($C run "$W/plain" sh -c 'touch made; uname -n' </dev/null) $(ls "$W/plain")" "$p made"
 check "runs Claude from the terminal" "$($C run "$W/plain" claude -p 'RUN: echo "at-$(uname -n)"' --dangerously-skip-permissions </dev/null 2>&1)" "at-$p"
@@ -103,4 +104,39 @@ RUN: read x; echo "$x-$(hostname)"')" "from-stdin-$m"
   check "Codex interrupt stops a sandboxed process" "$(cat "$W/int")" stopped
   check "Codex refuses the shared checkout" "$(cat "$W/int")" refused
 fi
+for agent in pi opencode; do
+  [ -x "${C%/*}/$agent-real" ] || continue
+  cleanup
+  T1= T2= T3= T4=
+  model=cathouse-anthropic/claude-sonnet-5-6
+  if [ "$agent" = pi ]; then args=(-p --offline); else args=(run --auto); fi
+  guard='test -z "$CLAUDE_CODE_OAUTH_TOKEN$CODEX_HOME" && test ! -e "$CATHOUSE_T3_HOME/codex/auth.json" && ! mountpoint -q "$CATHOUSE_T3_HOME/codex"'
+  check "$agent from the terminal without plan credentials" "$(CLAUDE_CODE_OAUTH_TOKEN=must-not-escape "$C" hookup "$W/plain" "$agent" "${args[@]}" --model "$model" "RUN: $guard && echo safe-\$(hostname)" </dev/null 2>&1)" "safe-$p"
+  check "$agent through OpenAI Responses" "$("$C" hookup "$W/plain" "$agent" "${args[@]}" --model cathouse-openai/gpt-6.3-astra 'RUN: echo at-$(hostname)' </dev/null 2>&1)" "at-$p"
+  "$C" rm "$p"
+  chat() {
+    timeout 80 t3 thread start --base-dir "$B" "$W/repo" "CODEWORD-$1
+RUN: $guard && cat /proc/sys/kernel/hostname > host && cp host /tmp/$agent-$X && sleep 1 && cat /tmp/$agent-$X" \
+      --title "$1" --worktree main --branch "$1" --provider "$agent" --model "$model" --wait --json </dev/null | head -1
+  }
+  a=${agent}a$X b=${agent}b$X
+  chat "$a" >"$W/a" & chat "$b" >"$W/b" & wait
+  T1=$(jq -r .threadId "$W/a"); T2=$(jq -r .threadId "$W/b")
+  n=$($C name "$T1"); m=$($C name "$T2")
+  check "$agent in chat 1" "$(cat "$W/a")" "$n"
+  check "$agent in chat 2" "$(cat "$W/b")" "$m"
+  check "$agent wrote both worktrees" "$(cat "$(tree "$a")/host" "$(tree "$b")/host" | paste -sd' ')" "$n $m"
+  say "$T1" "WRITE: edit $a" >/dev/null & say "$T2" "WRITE: edit $b" >/dev/null & wait
+  check "$agent edited the right files" "$(cat "$(tree "$a")/edit") $(cat "$(tree "$b")/edit")" "$a $b"
+  check "$agent left the host alone" "$(test ! -e "/tmp/$agent-$X" && test ! -e "$W/repo/host" && echo clean)" clean
+  "$C" rm "$T1"
+  check "$agent remembers a deleted container's chat" "$(say "$T1" 'where were we?')" "CODEWORD-$a"
+  check "$agent resumes in a clean container" "$(say "$T1" "RUN: test ! -e /tmp/$agent-$X && echo fresh-\$(hostname)")" "fresh-$n"
+  "$C" stop "$T2"
+  check "$agent resumes a stopped container" "$(say "$T2" 'RUN: echo back-$(hostname)')" "back-$m"
+  "$C" rm "$T2"
+  timeout 100 python3 "$(dirname "$0")/agent_interrupt.py" "$agent" "$T2" "$(tree "$b")" "$W/repo" "$model" >"$W/int" </dev/null
+  check "$agent refuses the shared checkout" "$(cat "$W/int")" refused
+  check "$agent gets the image and interrupt stops the process" "$(cat "$W/int")" stopped
+done
 [ $fail = 0 ] && echo "All passed" || echo "Some failed"; exit $fail

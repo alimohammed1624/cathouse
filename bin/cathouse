@@ -26,7 +26,8 @@ T3_PORT=${CATHOUSE_T3_PORT:-3780}
 T3_HOME=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}
 DB=$T3_HOME/userdata/statev2.sqlite
 CLAUDE=${CATHOUSE_REAL_CLAUDE:-$HOME/.local/bin/claude}
-CODEX=$(dirname "$(readlink -f "$0")")/codex-real
+BIN=$(dirname "$(readlink -f "$0")")
+CODEX=$BIN/codex-real
 BASE=cathouse-base/ready
 [ ! -x "$CODEX" ] || BASE=cathouse-base/codex
 BASE=${CATHOUSE_BASE:-$BASE}
@@ -57,9 +58,28 @@ mounts_for() { # cwd container -> lines of: device, source, path in container, r
     for s in "$root" "${seen[@]}"; do case $g/ in "$s"/*) continue 2 ;; esac; done
     seen+=("$g"); printf 'git%s\t%s\t%s\tfalse\n' "$i" "$g" "$g"; i=$((i + 1))
   done < <(find "$root" -maxdepth 3 -name .git -type f 2>/dev/null | awk '{print length, $0}' | sort -n | cut -d' ' -f2-)
-  mkdir -p "$cfg" "$T3_HOME/userdata/attachments" || return 1
-  printf 'claude\t%s\t%s\tfalse\n' "$cfg" "$cfg"
+  mkdir -p "$T3_HOME/userdata/attachments" || return 1
   printf 'attach\t%s\t%s\tfalse\n' "$T3_HOME/userdata/attachments" "$T3_HOME/userdata/attachments"
+  # A Pi or OpenCode session never gets Claude's or Codex's sign-in folders.
+  if [ "${profile:-$(incus config get "$2" user.cathouse.profile </dev/null)}" = api ]; then
+    local agent pkg
+    for agent in pi opencode; do
+      [ -x "$BIN/$agent-real" ] || continue
+      mkdir -p -m 700 "$T3_HOME/$agent" || return 1
+      printf '%s\t%s\t%s\tfalse\n' "$agent" "$T3_HOME/$agent" "$T3_HOME/$agent"
+      printf '%scli\t%s\t/usr/local/bin/%s\ttrue\n' "$agent" "$BIN/agent" "$agent"
+      if [ "$agent" = pi ]; then
+        pkg=$(readlink -f "$BIN/pi-package")
+        printf 'pipkg\t%s\t%s\ttrue\n' "$pkg" "$pkg"
+        printf 'pinode\t%s\t/usr/local/bin/node\ttrue\n' "$(readlink -f "$BIN/pi-node")"
+      else
+        printf 'opencodereal\t%s\t/usr/local/bin/opencode-real\ttrue\n' "$(readlink -f "$BIN/opencode-real")"
+      fi
+    done
+    return 0
+  fi
+  mkdir -p "$cfg" || return 1
+  printf 'claude\t%s\t%s\tfalse\n' "$cfg" "$cfg"
   if [ -x "$CODEX" ]; then
     local real; real=$(readlink -f "$CODEX")
     mkdir -p "$T3_HOME/codex" || return 1
@@ -83,14 +103,14 @@ sync_mounts() { # container cwd; re-attaches folders if any moved, or was delete
   want=$(while IFS=$'\t' read -r dev src path ro; do echo "$dev $src $path $(stat -Lc %d:%i "$src")" || exit 1; done <<<"$list" | sha256sum | cut -c1-16) || return 1
   [ "$(incus config get "$n" user.cathouse.mounts </dev/null)" != "$want" ] || return 0
   for dev in $(incus config device list "$n" </dev/null); do
-    case $dev in trees|work|git*|claude|attach|cli|codex*|env) q config device remove "$n" "$dev" || return 1 ;; esac
+    case $dev in trees|work|git*|claude|attach|cli|codex*|pi*|opencode|opencodecli|opencodereal|env) q config device remove "$n" "$dev" || return 1 ;; esac
   done
   while IFS=$'\t' read -r dev src path ro; do
     # Folders shared from a Mac already belong to whoever opens them, and can't be shifted.
     [[ $(stat -f -c %T "$src") == fuse* ]] && shift=false || shift=true
     q config device add "$n" "$dev" disk source="$src" path="$path" readonly="$ro" shift="$shift" || return 1
   done <<<"$list"
-  q config set "$n" user.cathouse.mounts="$want" user.cathouse.cwd="$2"
+  q config set "$n" user.cathouse.mounts="$want" user.cathouse.cwd="$2" ${profile:+user.cathouse.profile="$profile"}
 }
 
 create() { # container thread-id
@@ -144,6 +164,9 @@ start() { # thread-id cwd
     else
       sync_mounts "$n" "$cwd" || exit 1
     fi
+    if [ -n "${OPENCODE_PASSWORD:-}" ] && [ "${profile:-}" = api ] && ! incus config device list "$n" </dev/null | grep -qx ocapi; then
+      q config device add "$n" ocapi proxy listen="unix:$RUN/$n.sock" connect=tcp:127.0.0.1:49491 uid="$(id -u)" mode=0600 || exit 1
+    fi
     if [ "$(status_of "$n")" != RUNNING ]; then
       exec 8>"$RUN/start.lock"; flock 8
       make_room || exit 1
@@ -154,12 +177,19 @@ start() { # thread-id cwd
 }
 
 run_in() { # thread-id cwd cmd...
-  local n cwd=$2 f kv tty=-T; n=$(start "$1" "$2") || exit 1; shift 2
+  local n cwd=$2 f kv tty=-T profile=
+  case ${3##*/} in pi|opencode) profile=api ;; codex|claude) profile=plan ;; esac
+  n=$(start "$1" "$2") || exit 1; shift 2
   # Settings go through a private file, because command-line arguments are visible to other users.
+  export CATHOUSE_T3_HOME="$T3_HOME"
+  if [ "${profile:-$(incus config get "$n" user.cathouse.profile </dev/null)}" = api ]; then
+    [ ! -x "$BIN/pi-real" ] || export CATHOUSE_PI_ENTRY="$(readlink -f "$BIN/pi-real")"
+    unset CLAUDE_CODE_OAUTH_TOKEN CODEX_HOME CLAUDE_CONFIG_DIR
+  fi
   f=$(mktemp "$RUN/$n/env.XXXXXX")
   while IFS= read -r -d '' kv; do
     case $kv in
-      CODEX_HOME=*|CODEX_INTERNAL_ORIGINATOR_OVERRIDE=*|CATHOUSE_CODEX_KEY=*|ANTHROPIC_*|CLAUDE_*|CLAUDECODE=*|T3CODE_THREAD_ID=*|T3CODE_PROJECT_ROOT=*|T3CODE_WORKTREE_PATH=*|MCP_*|DISABLE_*|ENABLE_*|MAX_*|LANG=*|TERM=*|COLORTERM=*)
+      CODEX_HOME=*|CODEX_INTERNAL_ORIGINATOR_OVERRIDE=*|CATHOUSE_CODEX_KEY=*|CATHOUSE_CODEX_URL=*|CATHOUSE_PI_ENTRY=*|CATHOUSE_T3_HOME=*|T3_PI_*=*|T3_MCP_*=*|OPENCODE_PASSWORD=*|OPENCODE_CONFIG_CONTENT=*|ANTHROPIC_*|CLAUDE_*|CLAUDECODE=*|T3CODE_THREAD_ID=*|T3CODE_PROJECT_ROOT=*|T3CODE_WORKTREE_PATH=*|MCP_*|DISABLE_*|ENABLE_*|MAX_*|LANG=*|TERM=*|COLORTERM=*)
         printf 'export %s=%q\n' "${kv%%=*}" "${kv#*=}" >>"$f" ;;
     esac
   done < <(env -0)
@@ -225,7 +255,10 @@ case ${1:-} in
   shell|slipinto) cwd=$(folder_of "$2"); tid=$(thread_of "$2"); run_in "$tid" "$cwd" /bin/bash ;;
   keep|allnighter) [ "${3:-on}" = off ] && on=false || on=true; q config set "$(name_of "$2")" user.cathouse.keep="$on" ;;
   stop|pullout) q stop "$(name_of "$2")" ;;
-  fresh|roundtwo) cwd=$(folder_of "$2"); tid=$(thread_of "$2"); q delete -f "$(name_of "$2")"; start "$tid" "$cwd" ;;
+  fresh|roundtwo)
+    cwd=$(folder_of "$2"); tid=$(thread_of "$2"); n=$(name_of "$2")
+    profile=$(incus config get "$n" user.cathouse.profile </dev/null)
+    q delete -f "$n"; start "$tid" "$cwd" ;;
   rm|kickout) q delete -f "$(name_of "$2")" ;;
   clean|changethesheets) clean ;;
   name) name_of "$2"; echo ;;

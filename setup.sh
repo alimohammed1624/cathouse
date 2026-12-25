@@ -2,10 +2,10 @@
 # Sets up cathouse: a disposable Incus container for each coding agent session.
 # With T3 Code installed, it also adds a T3 Code server whose chats each run in their own container.
 # install.sh runs this after preparing the system. Safe to run again. Needs incus (already initialised), git, jq,
-# python3 and sqlite3, plus claude or codex.
+# python3 and sqlite3, plus at least one agent.
 set -euo pipefail
 SRC=$(dirname "$(readlink -f "$0")")
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.local/bin:$PATH:$HOME/.opencode/bin:$HOME/.pi/agent/bin"
 T3_HOME=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}
 PORT=${CATHOUSE_T3_PORT:-3780}
 IMAGE=${CATHOUSE_IMAGE:-images:ubuntu/26.04}
@@ -16,13 +16,49 @@ UNITS=$HOME/.config/systemd/user
 [ "$(id -u)" != 0 ] || { echo "Run this as your normal user, not root." >&2; exit 1; }
 T3=${CATHOUSE_T3:-$HOME/.local/bin/t3}   # set CATHOUSE_T3 to run a different version from your usual one
 [ -x "$T3" ] || T3=
-command -v claude >/dev/null || command -v codex >/dev/null || { echo "Install Claude Code or Codex first." >&2; exit 1; }
+CLAUDE=$(command -v claude || true)
+PI=$(command -v pi || true)
+OPENCODE=$(command -v opencode || true)
+[ -n "$CLAUDE$PI$OPENCODE" ] || command -v codex >/dev/null || { echo "Install an agent first." >&2; exit 1; }
 for c in incus git jq sqlite3 python3; do command -v "$c" >/dev/null || { echo "Missing: $c" >&2; exit 1; }; done
 incus list </dev/null >/dev/null 2>&1 || { echo "Can't talk to Incus. Is it initialised, and are you in the incus-admin group?" >&2; exit 1; }
 
 mkdir -p "$APP" "$UNITS" "$(dirname "$ENVFILE")" "$T3_HOME/userdata" "$T3_HOME/claude"
 cp -r "$SRC/bin" "$SRC/shell" "$SRC/ui" "$APP/"
 mkdir -p "$HOME/.local/bin"; ln -sf "$APP/bin/cathouse" "$HOME/.local/bin/cathouse"
+# Pi ships as a Node package. Its managed installer hoists dependencies into
+# the release directory, while a global npm install keeps them in the package.
+rm -f "$APP/bin/"{pi-real,pi-node,pi-package,opencode-real}
+if [ -n "$PI" ]; then
+  entry=$(readlink -f "$PI")
+  managed=${entry%/bin/pi}/install
+  if [ -f "$managed/current-version" ]; then
+    package=$managed/releases/$(cat "$managed/current-version")/node_modules
+    entry=$(readlink -f "$package/.bin/pi")
+  else
+    package=${entry%/dist/*}
+  fi
+  [ -f "$package/package.json" ] || [ -x "$package/.bin/pi" ] || { echo "Install Pi with pi.dev or npm." >&2; exit 1; }
+  ln -s "$package" "$APP/bin/pi-package"
+  ln -s "$(readlink -f "$(command -v node)")" "$APP/bin/pi-node"
+  ln -s "$entry" "$APP/bin/pi-real"
+  mkdir -p -m 700 "$T3_HOME/pi"
+fi
+if [ -n "$OPENCODE" ] && ! "$OPENCODE" --version </dev/null | grep -Eq '(^| )v?2\.'; then
+  echo "Skipping OpenCode. Install OpenCode 2 from opencode.ai." >&2
+  OPENCODE=
+fi
+if [ -n "$OPENCODE" ]; then
+  native=$(readlink -f "$OPENCODE")
+  if [ "$(head -c 4 "$native")" != $'\x7fELF' ]; then
+    for candidate in "${native%/bin/*}"/{node_modules/@opencode/,../}cli-linux-*/bin/opencode; do
+      if [ -x "$candidate" ]; then native=$(readlink -f "$candidate"); break; fi
+    done
+  fi
+  [ "$(head -c 4 "$native")" = $'\x7fELF' ] || { echo "Use the official OpenCode Linux installer." >&2; exit 1; }
+  ln -s "$native" "$APP/bin/opencode-real"
+  mkdir -p -m 700 "$T3_HOME/opencode"
+fi
 CODEX=$(command -v codex || true)
 if [ -n "$CODEX" ]; then
   CODEX=$(readlink -f "$CODEX")
@@ -96,11 +132,18 @@ fi
 
 if [ -n "$T3" ]; then
 S=$T3_HOME/userdata/settings.json; [ -f "$S" ] || echo '{}' >"$S"
-jq --arg b "$APP/bin/claude" '.defaultThreadEnvMode //= "worktree" | .providerInstances.claudeAgent = ((.providerInstances.claudeAgent // {}) * {driver:"claudeAgent", enabled:true, config:{binaryPath:$b}})' "$S" >"$S.new" && mv "$S.new" "$S"
+jq --arg real "$CLAUDE" --arg b "$APP/bin/claude" '.defaultThreadEnvMode //= "worktree" | .providerInstances.claudeAgent = ((.providerInstances.claudeAgent // {}) * {driver:"claudeAgent", enabled:($real != ""), config:{binaryPath:$b}})' "$S" >"$S.new" && mv "$S.new" "$S"
 
 jq --arg b "$APP/bin/codex" --arg home "$T3_HOME/codex" --arg real "$CODEX" '
   .providerInstances.codex = ((.providerInstances.codex // {}) *
     {driver:"codex", enabled:($real != ""), config:{binaryPath:$b, homePath:$home}})' "$S" >"$S.new" && mv "$S.new" "$S"
+
+for agent in pi opencode; do
+  enabled=false; [ ! -x "$APP/bin/$agent-real" ] || enabled=true
+  jq --arg a "$agent" --arg b "$APP/bin/$agent" --argjson enabled "$enabled" '
+    .providerInstances[$a] = ((.providerInstances[$a] // {}) *
+       {driver:$a, enabled:$enabled, config:({binaryPath:$b} + (if $a=="opencode" then {serverUrl:""} else {} end))})' "$S" >"$S.new" && mv "$S.new" "$S"
+done
 
 cat >"$UNITS/cathouse.service" <<E
 [Unit]
@@ -108,6 +151,7 @@ Description=T3 Code server with one container per chat
 [Service]
 Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin SHELL=$APP/shell/bash
 Environment=CATHOUSE_T3_HOME=$T3_HOME CATHOUSE_T3_PORT=$PORT CLAUDE_CONFIG_DIR=$T3_HOME/claude
+Environment=PI_CODING_AGENT_DIR=$T3_HOME/pi
 EnvironmentFile=$ENVFILE
 WorkingDirectory=$HOME
 ExecStart=$T3 serve --base-dir $T3_HOME --host ${CATHOUSE_BIND:-127.0.0.1} --port $PORT --no-browser
