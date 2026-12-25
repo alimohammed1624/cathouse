@@ -182,7 +182,7 @@ start() { # thread-id cwd
     else
       # Claude and Codex get different folders from Pi and OpenCode, so they can't use one container at the same time.
       old=$(incus config get "$n" user.cathouse.profile </dev/null)
-      if [ -n "${profile:-}" ] && [ -n "$old" ] && [ "$old" != "$profile" ] && pgrep -u "$(id -u)" -f "^incus exec $n " >/dev/null; then
+      if [ -n "${profile:-}" ] && [ "${old:-plan}" != "$profile" ] && pgrep -u "$(id -u)" -f "^incus exec $n " >/dev/null; then
         die "another agent is still running in this session. Wait for it to finish, or give each agent its own Git worktree."; exit 1
       fi
       sync_mounts "$n" "$cwd" && sync_gateways "$n" || exit 1
