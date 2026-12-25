@@ -35,7 +35,7 @@ if [ -n "$mac" ]; then
     for d in $KEYS; do rm -rf ".t3-cathouse/$d"; done
     [ "$ALL" = 1 ] || exit 0
     for d in $HISTORY; do rm -rf ".t3-cathouse/$d"; done
-    rm -rf .local .cache .npm .t3 .claude .claude.json .codex .pi .opencode .bash* .profile .sudo_as_admin_successful
+    rm -rf .config/systemd .config/incus .local .cache .npm .t3 .claude .claude.json .codex .pi .opencode .bash* .profile .sudo_as_admin_successful
     rmdir .config .t3-cathouse/worktrees/* .t3-cathouse/worktrees .t3-cathouse 2>/dev/null   # never looks inside a working copy
     ls -A >/home/kept/.left; [ "$(cat .left)" = .left ] || { rm .left; exit 9; }' >/dev/null 2>&1 && code=0 || code=$?
   if [ "$history" = 1 ] && [ "$code" = 0 ]; then
