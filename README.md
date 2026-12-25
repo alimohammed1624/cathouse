@@ -4,76 +4,61 @@
 
 <p align="center">Every coding agent gets a room of its own. When it's over, the room is gone, but the agent remembers everything.</p>
 
+| The menu | For the shy | What you get |
+| --- | --- | --- |
+| `cathouse hookup` | `run` | An agent and a folder, in a room of their own |
+| `cathouse lineup` | `ls` | See who's in tonight |
+| `cathouse turnon` | `start` | Start a container |
+| `cathouse slipinto` | `shell` | Open a shell inside it |
+| `cathouse allnighter` | `keep` | Keep it going, even when idle |
+| `cathouse pullout` | `stop` | Stop it |
+| `cathouse roundtwo` | `fresh` | Same session, fresh container |
+| `cathouse kickout` | `rm` | Remove it, but keep your files and the agent's memory |
+| `cathouse changethesheets` | `clean` | Clean up. Runs by itself every minute. |
+
+<p align="center">
+  <img alt="A terminal showing cathouse lineup with three sessions, then allnighter, pullout and kickout, and a second lineup with two sessions left" src="docs/lineup.png" width="720">
+</p>
+
 <p align="center">
   <img alt="Status: early prototype" src="https://img.shields.io/badge/status-early%20prototype-e0a800?style=flat-square">
   <img alt="Platform: Ubuntu" src="https://img.shields.io/badge/platform-Ubuntu-informational?style=flat-square">
-  <img alt="Agents: Claude and Codex" src="https://img.shields.io/badge/agents-Claude%20%7C%20Codex-8a5cf6?style=flat-square">
+  <img alt="Agents: Claude Code and Codex" src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex-8a5cf6?style=flat-square">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3d7b46?style=flat-square"></a>
 </p>
 
 <p align="center">
   <a href="#install"><strong>Install</strong></a> ·
-  <a href="#the-menu">The menu</a> ·
   <a href="#first-night">First night</a> ·
   <a href="#the-morning-after">The morning after</a> ·
   <a href="#house-rules">House rules</a> ·
+  <a href="#room-service">Room service</a> ·
   <a href="#behind-the-curtain">Behind the curtain</a>
 </p>
 
-> [!NOTE]
-> **Unofficial.** cathouse is not affiliated with T3 Code or its makers. Report cathouse problems
-> here, not upstream.
+## Why
 
-## What it is
+Run a few coding agents at once and they start to fight over ports, databases and packages. cathouse
+gives each one its own disposable Linux container.
 
-cathouse runs each coding agent session in its own [Incus](https://linuxcontainers.org/incus/)
-container. Use it from the terminal with Claude Code or Codex:
-
-```sh
-cathouse hookup ~/code/my-app claude
-```
-
-Or use it through [T3 Code](https://github.com/pingdotgg/t3code), where every chat gets a container
-automatically and they all show up as a single machine.
-
-- **No sharing.** Each session has its own ports, processes, packages, databases and Docker. Two
-  agents can both use port 3000.
-- **No clean-up.** Containers appear when you need them and stop when idle. In T3 Code, archiving a
-  chat removes its container.
-- **No hard feelings.** Project files and agent history live outside the containers, so you can throw
-  one away and carry on in a fresh one.
-- **No strings attached.** Your agents and T3 Code stay unmodified.
-
-## The menu
-
-With T3 Code you won't need these day to day. From the terminal, `hookup` is the main one.
-
-| Command | For the shy | What it does |
-| --- | --- | --- |
-| `cathouse hookup <folder> [command]` | `run` | Runs an agent, or anything else, in the folder's own container |
-| `cathouse lineup` | `ls` | Shows who's in tonight |
-| `cathouse turnon <session> [folder]` | `start` | Starts a container |
-| `cathouse slipinto <session>` | `shell` | Opens a shell inside it |
-| `cathouse allnighter <session> [off]` | `keep` | Keeps it going, even when idle |
-| `cathouse pullout <session>` | `stop` | Stops it |
-| `cathouse roundtwo <session>` | `fresh` | Same session, fresh container |
-| `cathouse kickout <session>` | `rm` | Removes it, but keeps project files and history |
-| `cathouse changethesheets` | `clean` | Cleans up. Runs by itself every minute. |
-
-`<session>` is a name from `cathouse lineup`, a T3 Code thread ID, or any name you choose.
+- **No sharing.** Each has its own ports, processes, packages, databases and Docker. They can all use
+  port 3000.
+- **No clean-up.** Containers appear when you need them and stop when idle.
+- **No hard feelings.** Your files and the agent's history live outside, so you can throw a container
+  away and carry on in a fresh one.
+- **No strings attached.** Your agents run unmodified, from the terminal or from an app.
 
 ## Install
 
-You need Ubuntu, and [Claude Code](https://code.claude.com/docs) or Codex. To use it with T3 Code, first
-install version 0.1.17 or newer as the `t3` command.
+You need Ubuntu, and [Claude Code](https://code.claude.com/docs) or [Codex](https://github.com/openai/codex).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/alimohammed1624/cathouse/main/install.sh | sh
 ```
 
 The installer lists any system changes and asks before using sudo. It then asks for your
-[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) address and key, and, if you have
-T3 Code, finishes with a link to connect it. It takes about four minutes. Run it again to upgrade.
+[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) address and key. It takes about four
+minutes. Run it again to upgrade.
 
 <details>
 <summary><strong>What it changes on your computer</strong></summary>
@@ -128,24 +113,18 @@ incus list '^cathouse-' -c n -f csv | xargs -r -n1 incus delete -f
 
 ## First night
 
-### From the terminal
-
 ```sh
-cathouse hookup ~/code/my-app claude   # or codex, or any command; with none, you get a shell
+cathouse hookup ~/code/my-app claude
 ```
 
+Swap `claude` for `codex` or any other command. Leave it out and you get a shell.
+
 A folder always gets the same container. To run several agents on one project, give each its own Git
-worktree.
+worktree. The other commands take a session name from `cathouse lineup`:
 
-### In T3 Code
-
-1. In T3 Code, open **Settings → Environments → Add environment** and paste the link from the
-   installer. A new machine appears.
-2. Press **Ctrl+K**, choose **Add project → Git URL** and paste a repo's address.
-3. Say something. The chat gets its own Git worktree and container, and starts working.
-
-Dev servers show up in T3 Code under the chat that started them. If two chats use the same port, the
-second gets the next free number, so go by what T3 Code shows rather than what the agent says.
+```sh
+cathouse slipinto cathouse-98773d30e7e8
+```
 
 ## The morning after
 
@@ -153,9 +132,6 @@ second gets the next free number, so go by what T3 Code shows rather than what t
 | --- | --- | --- |
 | Project files and agent history | Kept | Kept |
 | Packages, databases and files outside the project | Kept | **Gone** |
-
-In T3 Code, archiving a chat removes its container and keeps the chat. Deleting a chat removes its
-history too, and T3 Code offers to delete its worktree, so push anything you care about.
 
 Containers stop after 30 idle minutes and start again when you next use them. An open terminal, a
 running command, a preview in use or an `allnighter` keeps one going.
@@ -167,8 +143,7 @@ running command, a preview in use or an `allnighter` keeps one going.
   `~/.config/cathouse/env`, then run `systemctl --user restart cathouse`.
 - **Big parties need planning.** To run more than about eight at once, first raise two Linux limits,
   or new containers fail to start however much memory is free. See the fine print.
-- **Everyone gets their own worktree.** A T3 Code chat set to use the project's current checkout is refused.
-- **Push from outside.** Your GitHub login isn't passed into containers. In T3 Code, use its Git menu.
+- **Push from outside.** Your GitHub login isn't passed into containers.
 - **Thin walls.** This keeps agents out of each other's way, but it is **not a security boundary**.
   Every container can read your model key, the project's Git data and the shared agent history. Use a
   key you can revoke.
@@ -185,21 +160,50 @@ running command, a preview in use or an `allnighter` keeps one going.
   sudo sysctl --system
   ```
 
-- In T3 Code, use the Claude and Codex providers the installer sets up. Ones you add yourself can bypass cathouse.
-- Codex chats in T3 Code don't get automatic titles.
 - Sessions in the same project share its Git branches and settings, as Git worktrees normally do.
 - Files an agent creates with `sudo` inside the project folder belong to root on your computer too.
-- T3 Code's file viewer, Git actions and browser run outside the containers.
-- Cleanup reads T3 Code's internal database, and Codex support relies on how T3 Code and Codex talk
-  to each other. An update to either could break them.
+
+</details>
+
+## Room service
+
+Prefer an app to a terminal? cathouse plugs into [T3 Code](https://github.com/pingdotgg/t3code). Every
+chat gets its own container automatically, and they all show up as a single machine.
+
+<p align="center">
+  <img alt="Three chats running in cathouse containers in T3 Code, with one chat's dev server listed beside it" src="docs/t3-code.png" width="900">
+</p>
+
+1. Install T3 Code 0.1.17 or newer as the `t3` command, then run the cathouse installer. It finishes
+   with a link.
+2. In T3 Code, open **Settings → Environments → Add environment** and paste the link.
+3. Press **Ctrl+K**, choose **Add project → Git URL** and paste a repo's address.
+4. Say something. The chat gets its own Git worktree and container, and starts working.
+
+Archive a chat and its container goes, but the chat stays. Delete it and its history goes too.
+
+<details>
+<summary><strong>Good to know</strong></summary>
+
+<br>
+
+- Dev servers show up under the chat that started them. If two chats use the same port, the second
+  gets the next free number, so go by what the app shows rather than what the agent says.
+- Each chat needs its own worktree, which is the default. A chat set to use the project's current
+  checkout is refused.
+- Use the Claude and Codex providers the installer sets up. Ones you add yourself can bypass cathouse.
+- Push from the app's Git menu. The file viewer, Git actions and browser run outside the containers.
+- Codex chats don't get automatic titles.
+- Cleanup reads T3 Code's internal database, and Codex support relies on how T3 Code and Codex talk to
+  each other. An update to either could break them.
+- cathouse is unofficial and not affiliated with T3 Code. Report cathouse problems here, not upstream.
 
 </details>
 
 ## Behind the curtain
 
 cathouse copies a prepared container, shares your project folder into it at the same path, and runs the
-agent there. For T3 Code, a second, unmodified server runs next to your normal one, and small wrappers
-send each chat's work into its container.
+agent there. Apps connect through small wrappers that send each session's work into its container.
 
 <details>
 <summary><strong>How it fits together</strong></summary>
@@ -208,10 +212,10 @@ send each chat's work into its container.
 
 | File | What it does |
 | --- | --- |
+| `bin/cathouse` | Creates, starts, stops and removes containers, and runs things in them. |
 | `bin/claude` | T3 Code runs this as Claude. It starts the real one inside the chat's container. |
 | `bin/codex` | T3 Code shares one Codex connection between chats. This routes each chat to its own Codex, inside its container. |
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
-| `bin/cathouse` | Creates, starts, stops and removes containers, and runs things in them. |
 | `bin/cathouse-ports` | Makes dev servers inside containers show up in T3 Code, under the right chat. |
 | `install.sh` | Prepares the system, then runs `setup.sh`. |
 | `setup.sh` | Builds the base container and sets up the services. |
@@ -234,7 +238,7 @@ your computer.
 deletes containers, so use a disposable machine with both agents pointed at `test/mock_model.py`.
 
 Tested with T3 Code 0.1.17, Claude Code 2.1.358, Codex 0.180.0 and Incus 6.0.5, on Ubuntu 26.04.
-In a load test with the stand-in model, a 128 GB computer ran 78 T3 Code chats at once inside a virtual machine.
+In a load test with the stand-in model, a 128 GB computer ran 78 sessions at once inside a virtual machine.
 
 </details>
 

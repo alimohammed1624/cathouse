@@ -199,11 +199,21 @@ run_on() { # folder [cmd...]; a folder always gets the same container, so its ow
   fi
   run_in "folder:$cwd" "$cwd" "$@"
 }
+lineup() {
+  local n state mem cwd
+  { echo "SESSION|STATE|MEMORY|PROJECT"
+    while IFS=, read -r n state mem cwd; do
+      if [[ $cwd == "$T3_HOME"/worktrees/* ]]; then cwd=${cwd#"$T3_HOME/worktrees/"}; cwd=${cwd%-????????????????}; fi
+      cwd=${cwd/#"$HOME"/\~}
+      echo "$n|${state,,}|${mem:--}|$cwd"
+    done < <(incus list '^cathouse-[0-9a-f]{12}$' -c n,s,m,user.cathouse.cwd -f csv </dev/null)
+  } | column -t -s '|'
+}
 thread_of() { incus config get "$(name_of "$1")" user.cathouse.thread </dev/null; }
 
 case ${1:-} in
   run|hookup) shift; [ $# -gt 0 ] || { die "which folder?"; exit 2; }; run_on "$@" ;;
-  ls|lineup) incus list '^cathouse-[0-9a-f]{12}$' -c n,s,m,user.cathouse.cwd:PROJECT </dev/null ;;
+  ls|lineup) lineup ;;
   start|turnon) cwd=${3:-$(folder_of "$2")}; start "$2" "$cwd" ;;
   shell|slipinto) cwd=$(folder_of "$2"); tid=$(thread_of "$2"); run_in "$tid" "$cwd" /bin/bash ;;
   keep|allnighter) [ "${3:-on}" = off ] && on=false || on=true; q config set "$(name_of "$2")" user.cathouse.keep="$on" ;;
