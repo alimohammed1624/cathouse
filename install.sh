@@ -79,7 +79,14 @@ usermod -aG incus-admin "$user"
 # Every container needs about 15 of these, and Linux allows 128 by default.
 printf "fs.inotify.max_user_instances=8192\nkernel.keys.maxkeys=5000\nkernel.keys.maxbytes=2000000\n" >/etc/sysctl.d/60-cathouse.conf
 sysctl -q -p /etc/sysctl.d/60-cathouse.conf
-setfacl -m "u:$user:rw" /var/lib/incus/unix.socket   # until the next login picks up the group
+# Services that are already running only notice a new group after a restart, so allow this user directly, each time Incus starts.
+for unit in socket service; do
+  mkdir -p "/etc/systemd/system/incus.$unit.d"
+  part=Service; [ $unit = service ] || part=Socket
+  printf "[%s]\nExecStartPost=-$(command -v setfacl) -m u:%s:rw /var/lib/incus/unix.socket\n" $part "$user" >"/etc/systemd/system/incus.$unit.d/cathouse.conf"
+done
+systemctl daemon-reload
+setfacl -m "u:$user:rw" /var/lib/incus/unix.socket
 loginctl enable-linger "$user"
 if command -v docker >/dev/null 2>&1; then           # Docker blocks other bridges by default
   cat >/etc/systemd/system/cathouse-network.service <<S
@@ -189,7 +196,7 @@ pi_node() {
 
 # An older install may lack the raised limits, or not start Incus with the computer. Only asks for sudo if someone is there to answer.
 needs_repair() {
-  [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ] || [ ! -e /etc/sysctl.d/60-cathouse.conf ] ||
+  [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ] || [ ! -e /etc/sysctl.d/60-cathouse.conf ] || [ ! -e /etc/systemd/system/incus.service.d/cathouse.conf ] ||
     ! { systemctl is-enabled -q incus.socket || systemctl is-enabled -q incus.service; } || return 1
   [ "${CATHOUSE_YES:-0}" != 1 ] && has_tty || sudo -n true 2>/dev/null
 }

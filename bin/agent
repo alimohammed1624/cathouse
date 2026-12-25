@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 from urllib.request import Request, urlopen
@@ -17,17 +18,21 @@ if local:
     agent = sys.argv.pop(1)
 for key in ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
     env.pop(key, None)
+# Under its usual name, a gateway's key would also be used, and sent, by the agent's own Anthropic provider.
+if token := env.pop("ANTHROPIC_AUTH_TOKEN", None):
+    env["CATHOUSE_ANTHROPIC_KEY"] = token
+gateway = env.pop("ANTHROPIC_BASE_URL", "")
 
 
 configured = []
 
 
 def gateways():
-    for provider, address, token in (
-        ("anthropic", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"),
-        ("openai", "CATHOUSE_CODEX_URL", "CATHOUSE_CODEX_KEY"),
+    for provider, address, url, token in (
+        ("anthropic", "ANTHROPIC_BASE_URL", gateway, "CATHOUSE_ANTHROPIC_KEY"),
+        ("openai", "CATHOUSE_CODEX_URL", env.get("CATHOUSE_CODEX_URL", ""), "CATHOUSE_CODEX_KEY"),
     ):
-        url = env.get(address, "").rstrip("/")
+        url = url.rstrip("/")
         if not url or not env.get(token):
             continue
         configured.append(address)
@@ -44,7 +49,7 @@ def gateways():
             ids = []
             print(f"cathouse: couldn't get a list of models from the gateway in {address}", file=sys.stderr)
         # Some gateways serve both APIs from the same catalog.
-        if env.get("ANTHROPIC_AUTH_TOKEN") and env.get("CATHOUSE_CODEX_KEY"):
+        if env.get("CATHOUSE_ANTHROPIC_KEY") and env.get("CATHOUSE_CODEX_KEY"):
             ids = [i for i in ids if ("claude" in i.lower()) == (provider == "anthropic")]
         if ids:
             yield provider, url, token, ids
@@ -68,9 +73,9 @@ def pi_models(root):
         raw = path.read_text() if path.exists() else "{}"
         config = json.loads(raw)
         providers = config.setdefault("providers", {})
-        for name, token in (("anthropic", "ANTHROPIC_AUTH_TOKEN"), ("openai", "CATHOUSE_CODEX_KEY")):
+        for name, tokens in (("anthropic", ("$CATHOUSE_ANTHROPIC_KEY", "$ANTHROPIC_AUTH_TOKEN")), ("openai", ("$CATHOUSE_CODEX_KEY",))):
             key = "cathouse-" + name
-            if key in providers and providers[key].get("apiKey") != "$" + token:
+            if key in providers and providers[key].get("apiKey") not in tokens:
                 continue
             if key in generated:
                 providers[key] = generated[key]
@@ -80,6 +85,15 @@ def pi_models(root):
             with tempfile.NamedTemporaryFile("w", dir=root, delete=False) as f:
                 json.dump(config, f, indent=2)
             os.replace(f.name, path)
+    return {name: [m["id"] for m in p["models"]] for name, p in generated.items()}
+
+
+def favourite(ids):
+    return max(ids, key=lambda i: ("sonnet" in i, "claude" in i, i))
+
+
+def given(*options):
+    return any(a.split("=")[0] in options for a in args)
 
 
 args = sys.argv[1:]
@@ -87,7 +101,14 @@ root = home / agent
 if agent == "pi":
     env["PI_CODING_AGENT_DIR"] = str(root)
     if args != ["--version"]:
-        pi_models(root)
+        models = pi_models(root)
+        settings = root / "settings.json"
+        chosen = settings.is_file() and json.loads(settings.read_text() or "{}").get("defaultModel")
+        # Start on the gateway until something else is chosen. A resumed session keeps its own model.
+        if models and not chosen and (not args or args[0].startswith("-")) and not given(
+                "--model", "--provider", "--models", "-c", "--continue", "-r", "--resume", "--session", "--fork", "--list-models"):
+            provider = next(iter(models))
+            args = ["--provider", provider, "--model", favourite(models[provider]), *args]
     node, entry = (here / "pi-node", (here / "pi-real").resolve()) if local else ("node", env["CATHOUSE_PI_ENTRY"])
     os.execvp(node, [node, entry, *args])
 
@@ -98,18 +119,22 @@ env["XDG_STATE_HOME"] = str(root / "state" / ("inventory" if local else os.uname
 if args != ["--version"]:
     config = json.loads(env.get("OPENCODE_CONFIG_CONTENT") or "{}")
     remembered = Path(env["XDG_STATE_HOME"], "opencode/model.json")
-    chosen = (remembered.is_file() and json.loads(remembered.read_text() or "{}").get("recent")
-              or any('"model"' in f.read_text() for f in (root / "config/opencode").glob("*.json*")))
-    for provider, url, token, ids in gateways():
+    chosen = [str(m.get("providerID")) for m in (json.loads(remembered.read_text() or "{}").get("recent") or [])[:1]] if remembered.is_file() else []
+    for file in (root / "config/opencode").glob("*.json*"):
+        chosen += re.findall(r'"model"\s*:\s*"([^"/]+)/', file.read_text())
+    found = list(gateways())
+    # A model from a gateway that's gone is no choice at all.
+    chosen = [c for c in chosen if not c.startswith("cathouse-") or c in ["cathouse-" + f[0] for f in found]]
+    for provider, url, token, ids in found:
         config.setdefault("providers", {}).setdefault("cathouse-" + provider, dict(
             name="cathouse " + provider, package="@ai-sdk/" + provider, env=[token],
             settings=dict(baseURL=url), models={i: dict(name=i, capabilities=dict(input=["text", "image"])) for i in ids},
             headers={"Authorization": "Bearer {env:" + token + "}"}))
         # With nothing chosen or used before, it would start on a free model hosted by someone else.
         if not chosen:
-            config.setdefault("model", f"cathouse-{provider}/" + max(ids, key=lambda i: ("sonnet" in i, "claude" in i, i)))
+            config.setdefault("model", f"cathouse-{provider}/" + favourite(ids))
     started = not args or args[0] == "run" or args[0].startswith("-")
-    if configured and started and not chosen and "model" not in config and not {"-m", "--model"} & {a.split("=")[0] for a in args}:
+    if configured and started and not chosen and "model" not in config and not given("-m", "--model"):
         sys.exit("cathouse: OpenCode would have started on a free model hosted by someone else, because your gateway gave no "
                  "models. Check its address and key with  cathouse frontdesk  or choose a model with --model.")
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)

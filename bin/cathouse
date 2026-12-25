@@ -29,6 +29,7 @@ fi
 T3_PORT=${CATHOUSE_T3_PORT:-3780}
 T3_HOME=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}
 DB=$T3_HOME/userdata/statev2.sqlite
+export CLAUDE_CONFIG_DIR=$T3_HOME/claude   # never the caller's own, or history would move with it
 CLAUDE=${CATHOUSE_REAL_CLAUDE:-$HOME/.local/bin/claude}
 BIN=$(dirname "$(readlink -f "$0")")
 CODEX=$BIN/codex-real
@@ -63,7 +64,7 @@ devices_of() { incus list "^$1\$" -f json </dev/null | jq -r '.[].devices | keys
 status_of() { incus list "^$1\$" -c s -f csv </dev/null; }
 
 mounts_for() { # cwd container -> lines of: device, source, path in container, read-only
-  local cwd=$1 root f g seen=() s i=0 cfg=${CLAUDE_CONFIG_DIR:-$T3_HOME/claude}
+  local cwd=$1 root f g seen=() s i=0 cfg=$CLAUDE_CONFIG_DIR
   root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) && ! holds_home "$root" || root=$cwd   # dotfiles are often a repository
   # A folder session created by entertain may be reopened by name, including from the UI.
   if [ -d "$root/.git" ] && [ "${CATHOUSE_ALLOW_SHARED:-0}" != 1 ] && [ "$(thread_of "$2")" != "folder:$cwd" ]; then
@@ -225,11 +226,19 @@ networked() { # container
 start() { # thread-id cwd
   local n cwd; n=$(name_of "$1"); cwd=$(folder "$2") || return 1
   (
+    [ -n "${refreshing:-}" ] || { exec 7>"$RUN/$n.refresh"; flock -s 7; }   # wait for a fresh container that's on its way
     exec 9>"$RUN/$n.lock"; flock 9
     mkdir -p "$RUN/$n" && touch "$RUN/$n/used" || exit 1
     old=${n/cathouse-/cathouse-old-}
     exists=$(status_of "$n") || { die "couldn't look this session up in Incus. Try again."; exit 1; }
-    if [ -z "$exists" ] && [ -z "${refreshing:-}" ] && [ -n "$(status_of "$old")" ]; then q rename "$old" "$n" || exit 1; exists=yes; fi
+    if [ -z "${refreshing:-}" ] && [ -n "$(status_of "$old")" ]; then   # getting a fresh one was interrupted
+      if [ "$(incus config get "$old" user.cathouse.replaced </dev/null)" = true ]; then
+        q delete -f "$old"
+      else
+        [ -z "$exists" ] || q delete -f "$n"
+        q rename "$old" "$n" || exit 1; exists=yes
+      fi
+    fi
     if [ -z "$exists" ]; then
       copy_base "$n" "$1" "$cwd" || exit 1
       equip "$n" && sync_mounts "$n" "$cwd" && sync_gateways "$n" || { q delete -f "$n" 2>/dev/null; exit 1; }
@@ -308,7 +317,7 @@ folder_of() { # session -> the project folder it was started with
 run_on() { # folder [cmd...]; a folder always gets the same container, so its own checkout is safe to use
   local cwd; cwd=$(folder "$1") || return 1; shift
   case $cwd/ in /tmp/*|/run/*|/dev/*) cwd=${cwd#/}; die "folders in /${cwd%%/*} can't be shared, because each container has its own. Use one elsewhere."; return 1 ;; esac
-  export CATHOUSE_ALLOW_SHARED=1 CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$T3_HOME/claude}" CODEX_HOME="$T3_HOME/codex"
+  export CATHOUSE_ALLOW_SHARED=1 CODEX_HOME="$T3_HOME/codex"
   [ $# -gt 0 ] || set -- /bin/bash
   if [ "$1" = codex ] && [ -n "${CATHOUSE_CODEX_URL:-}" ]; then
     shift; set -- codex -c 'model_provider="cathouse"' -c "model_providers.cathouse={name=\"cathouse\",env_key=\"CATHOUSE_CODEX_KEY\",wire_api=\"responses\",base_url=\"$CATHOUSE_CODEX_URL\"}" "$@"
@@ -319,11 +328,12 @@ refresh() { # container; keeps the old one until the new one is running
   local n=$1 old=${1/cathouse-/cathouse-old-} cwd tid keep profile was
   cwd=$(folder_of "$n") && tid=$(thread_of "$n") && keep=$(incus config get "$n" user.cathouse.keep </dev/null) || return 1
   profile=$(incus config get "$n" user.cathouse.profile </dev/null); was=$(status_of "$n")
-  [ -z "$(status_of "$old")" ] || q delete -f "$old"   # left by one that was interrupted after it had worked
+  exec 7>"$RUN/$n.refresh"; flock 7
+  [ -z "$(status_of "$old")" ] || q delete -f "$old"   # left by one that was interrupted
   halt "$n" && q rename "$n" "$old" || return 1
   if refreshing=1 start "$tid" "$cwd"; then
     [ "$keep" != true ] || q config set "$n" user.cathouse.keep=true
-    q delete -f "$old"
+    q config set "$old" user.cathouse.replaced=true; q delete -f "$old"
   else
     q delete -f "$n" 2>/dev/null || true
     q rename "$old" "$n"; [ "$was" != RUNNING ] || q start "$n"
@@ -333,11 +343,12 @@ refresh() { # container; keeps the old one until the new one is running
 lineup() {
   local n state mem cwd
   { echo "SESSION|STATE|MEMORY|PROJECT"
-    while IFS=, read -r n state mem cwd; do
+    while IFS=$'\t' read -r n state mem cwd; do
       if [[ $cwd == "$T3_HOME"/worktrees/* ]]; then cwd=${cwd#"$T3_HOME/worktrees/"}; cwd=${cwd%-????????????????}; fi
       cwd=${cwd/#"$HOME"/\~}
-      echo "$n|${state,,}|${mem:--}|$cwd"
-    done < <(incus list '^cathouse-[0-9a-f]{12}$' -c n,s,m,user.cathouse.cwd -f csv </dev/null)
+      echo "$n|$state|$mem|$cwd"
+    done < <(incus list '^cathouse-[0-9a-f]{12}$' -f json </dev/null | jq -r '.[] | [.name, (.status | ascii_downcase),
+      (.state.memory.usage // 0 | if . > 0 then "\(. / 1048576 | floor)MiB" else "-" end), .config["user.cathouse.cwd"] // "-"] | join("\t")')
   } | column -t -s '|'
 }
 thread_of() { incus config get "$(name_of "$1")" user.cathouse.thread </dev/null; }
@@ -347,7 +358,7 @@ folder() { # path -> its full path, if it can be shared
   ! holds_home "$path" || { die "that would share your whole home folder, with everything in it. Choose a project folder inside it."; return 1; }
   echo "$path"
 }
-holds_home() { local home; for home in "$HOME" $MAC; do case $home/ in "${1%/}"/*) return 0 ;; esac; done; return 1; }
+holds_home() { local home; [ "$1" != / ] || return 0; for home in "$HOME" $MAC; do case $home/ in "${1%/}"/*) return 0 ;; esac; done; return 1; }
 session() { # what someone typed -> container name, if there is one
   local n
   [ -n "$1" ] || { die "which session? Give its project folder, or its name from:  cathouse lineup"; return 1; }
@@ -371,7 +382,7 @@ case ${1:-} in
   fresh|freshenup) n=$(session "${2:-}"); refresh "$n" ;;
   rm|checkout) n=$(session "${2:-}"); q delete -f "$n"; rm -rf "${RUN:?}/$n" ;;
   clean|housekeeping) clean ;;
-  name) name_of "${2:?which session?}"; echo ;;
+  name) [ -n "${2:-}" ] || { die "which session?"; exit 2; }; name_of "$2"; echo ;;
   exec) shift; [ $# -gt 2 ] || { die "exec needs a session, a folder and a command."; exit 2; }; run_in "$@" ;;
   "") usage >&2; exit 2 ;;
   *) echo "cathouse: there's no command called $1. Here's the menu:" >&2; usage | sed 1d >&2; exit 2 ;;

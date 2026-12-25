@@ -42,7 +42,7 @@ check "pruning in chat 1 leaves chat 2's checkout working" "$(say "$T2" 'RUN: gi
 check "and can't see another chat's files" "$(say "$T1" "RUN: ls $(tree "b$X") 2>&1; true")" "No such file"
 
 check "the project's own checkout is refused" "$(cd "$W/repo" && $C start "e2e-bad-$X" "$W/repo" 2>&1)" "Start it in a new worktree"
-check "a failed setup is reported" "$(cd "$W" && mkdir -p bad && CLAUDE_CONFIG_DIR=$W/bad $C start "e2e-bad-$X" "$W/bad" 2>&1; echo "exit=$?")" "exit=1"
+check "a failed setup is reported" "$(cd "$W" && mkdir -p bad && CATHOUSE_DISK=nonsense $C start "e2e-bad-$X" "$W/bad" 2>&1; echo "exit=$?")" "exit=1"
 check "and leaves no container" "[$(state "e2e-bad-$X")]" "[]"
 
 wt=$(tree "a$X"); git -C "$W/repo" worktree remove --force "$wt"
@@ -91,8 +91,8 @@ check "a terminal session can't unregister other worktrees" "$(git -C "$W/side-b
 ## sc$X"
 check "but can make and remove its own" "$($C run "$W/side-a" sh -c 'git worktree add -q inner -b "in$$" && git worktree remove inner && echo made' </dev/null 2>&1)" "made"
 "$C" rm "$W/side-a"
-mkdir -p "$W/home/project" "$W/home/private"; git -C "$W/home" init -q; mkdir "$W/claude-config"
-check "a repository in the home folder isn't shared whole" "$(HOME=$W/home CLAUDE_CONFIG_DIR=$W/claude-config $C run "$W/home/project" ls "$W/home/private" </dev/null 2>&1)" "No such file"
+mkdir -p "$W/home/project" "$W/home/private"; git -C "$W/home" init -q
+check "a repository in the home folder isn't shared whole" "$(HOME=$W/home $C run "$W/home/project" ls "$W/home/private" </dev/null 2>&1)" "No such file"
 "$C" rm "$W/home/project"
 $C run "$W/plain" sleep 12 </dev/null & sleep 4; before=$(incus config device show "$p" </dev/null | sha256sum)
 cp "$(readlink -f ~/.local/bin/claude)" "$W/claude-new"; chmod +x "$W/claude-new"
@@ -156,10 +156,27 @@ RUN: read x; echo "$x-$(hostname)"')" "from-stdin-$m"
   check "Codex interrupt stops a sandboxed process" "$(cat "$W/int")" stopped
   check "Codex refuses the shared checkout" "$(cat "$W/int")" refused
 fi
+check "history stays put, whatever the caller's own Claude folder" "$(CLAUDE_CONFIG_DIR=$W/other $C run "$W/plain" sh -c 'echo $CLAUDE_CONFIG_DIR; ls -d '"$W/other" </dev/null 2>&1)" "$B/claude
+ls: cannot access"
+mkdir "$W/a,b"; $C run "$W/a,b" true </dev/null
+check "lists folders with commas as they are" "$($C lineup)" "/a,b"
+f=$($C name "folder:$W/a,b"); $C run "$W/a,b" sudo touch /opt/mine </dev/null
+"$C" freshenup "$f" >/dev/null 2>&1 & sleep .7
+check "a command waits for a fresh container on its way" "$($C run "$W/a,b" sh -c 'ls /opt/mine; echo came-up' </dev/null 2>&1)" "came-up"
+wait $!; incus stop -f "$f" </dev/null; incus rename "$f" "cathouse-old-${f#cathouse-}" </dev/null
+check "recovers from an interrupted one" "$($C run "$W/a,b" echo recovered </dev/null 2>&1; incus list '^cathouse-old-' -c n -f csv </dev/null)" "recovered"
+"$C" rm "$f"
+if [ -x "${C%/*}/pi-real" ]; then
+  mv "$B/pi/settings.json" "$W/pi-settings" 2>/dev/null
+  check "Pi starts on the gateway, and its key goes nowhere else" "$($C run "$W/plain" pi -p --offline 'RUN: echo at-$(hostname)-${ANTHROPIC_AUTH_TOKEN:-unset}' </dev/null 2>&1)" "at-$p-unset"
+  mv "$W/pi-settings" "$B/pi/settings.json" 2>/dev/null
+fi
 if [ -x "${C%/*}/opencode-real" ]; then
   sed 's#^ANTHROPIC_BASE_URL=.*#ANTHROPIC_BASE_URL=http://127.0.0.1:9#; s#^CATHOUSE_CODEX_URL=.*#CATHOUSE_CODEX_URL=http://127.0.0.1:9/v1#' "$HOME/.config/cathouse/env" >"$W/deaf"
   mv "$B/opencode/state" "$W/oc-state" 2>/dev/null
   check "OpenCode never falls back to a stranger's model" "$(CATHOUSE_ENV=$W/deaf CATHOUSE_CODEX_URL=http://127.0.0.1:9/v1 $C run "$W/plain" opencode run hello </dev/null 2>&1)" "your gateway gave no models"
+  mkdir -p "$B/opencode/state/$p/opencode"; echo '{"recent":[{"providerID":"cathouse-anthropic","modelID":"claude-sonnet-5-6"}]}' >"$B/opencode/state/$p/opencode/model.json"
+  check "not even with one of its models remembered" "$(CATHOUSE_ENV=$W/deaf CATHOUSE_CODEX_URL=http://127.0.0.1:9/v1 $C run "$W/plain" opencode run hello </dev/null 2>&1)" "your gateway gave no models"
   rm -rf "$B/opencode/state"; mv "$W/oc-state" "$B/opencode/state" 2>/dev/null
 fi
 for agent in pi opencode; do
