@@ -312,6 +312,7 @@ main() {
     echo; say "Open for business. Try:  cathouse entertain ~/some/project $agent"
     say "Prefer a page to a terminal? Run:  cathouse frontdesk"; return
   fi
+  ! systemctl --user is-active -q cathouse || say "Restarting T3 Code, which interrupts chats that are working. Terminal sessions carry on."
   systemctl --user restart cathouse
 
   home=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}; tries=0

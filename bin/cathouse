@@ -46,6 +46,7 @@ umask 077; mkdir -p "$RUN"
 
 # Bash ignores `set -e` inside functions called from a condition, so failures are passed up explicitly.
 die() { echo "cathouse: $*" >&2; return 1; }
+bad() { echo "cathouse: $*" >&2; exit 2; }   # wrong usage
 name_of() { [[ $1 =~ ^cathouse-[0-9a-f]{12}$ ]] && printf %s "$1" || printf 'cathouse-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
 q() { # incus, quietly; waits its turn if something else, such as cathouse-ports, is changing the same container
   local err
@@ -220,6 +221,8 @@ networked() { # container
   if [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ]; then
     halt "$1"; die "Linux's limit on file watchers is too low to run this many containers. Run the installer again to raise it."; return 1
   fi
+  incus exec "$1" -- sh -c 'head -c 65536 /dev/zero >/var/tmp/.room && rm /var/tmp/.room' </dev/null >/dev/null 2>&1 || {
+    halt "$1"; die "the storage for containers is full. Remove sessions you don't need with:  cathouse checkout <session>"; return 1; }
   echo "cathouse: $1 has no network yet" >&2
 }
 
@@ -362,28 +365,29 @@ holds_home() { local home; [ "$1" != / ] || return 0; for home in "$HOME" $MAC; 
 session() { # what someone typed -> container name, if there is one
   local n
   [ -n "$1" ] || { die "which session? Give its project folder, or its name from:  cathouse lineup"; return 1; }
-  case $1 in cathouse-*) n=$(name_of "$1") ;; *) [ -d "$1" ] && n=$(name_of "folder:$(realpath -e "$1")") || n=$(name_of "$1") ;; esac
+  n=$(name_of "folder:$(realpath -m "$1")")   # even if that folder is gone
+  [ -n "$(status_of "$n")" ] || n=$(name_of "$1")
   [ -z "$(status_of "$n")" ] || { echo "$n"; return; }
   die "there's no session for $1. See them with:  cathouse lineup"
 }
 
 case ${1:-} in name|"") ;; *) incus query /1.0 </dev/null >/dev/null 2>&1 || { die "can't reach Incus. Run the installer again to repair it, or try:  sudo systemctl start incus"; exit 1; } ;; esac
 case ${1:-} in
-  run|entertain) shift; [ $# -gt 0 ] || { die "which folder?"; exit 2; }; run_on "$@" ;;
+  run|entertain) shift; [ $# -gt 0 ] || bad "which folder?"; run_on "$@" ;;
   ls|lineup) lineup ;;
   start|warmup)
-    [ -n "${2:-}" ] || { die "which session? Give it a name and a project folder."; exit 2; }
+    [ -n "${2:-}" ] || bad "which session? Give it a name and a project folder."
     if [ -n "${3:-}" ]; then start "$2" "$3"; else n=$(session "$2"); cwd=$(folder_of "$n"); start "$(thread_of "$n")" "$cwd"; fi ;;
   shell|visit) n=$(session "${2:-}"); cwd=$(folder_of "$n"); tid=$(thread_of "$n"); run_in "$tid" "$cwd" /bin/bash ;;
   keep|overnight)
-    case ${3:-on} in on) on=true ;; off) on=false ;; *) die "that's either on or off."; exit 2 ;; esac
+    case ${3:-on} in on) on=true ;; off) on=false ;; *) bad "that's either on or off." ;; esac
     n=$(session "${2:-}"); q config set "$n" user.cathouse.keep="$on" ;;
   stop|lightsout) n=$(session "${2:-}"); halt "$n" ;;
   fresh|freshenup) n=$(session "${2:-}"); refresh "$n" ;;
   rm|checkout) n=$(session "${2:-}"); q delete -f "$n"; rm -rf "${RUN:?}/$n" ;;
   clean|housekeeping) clean ;;
-  name) [ -n "${2:-}" ] || { die "which session?"; exit 2; }; name_of "$2"; echo ;;
-  exec) shift; [ $# -gt 2 ] || { die "exec needs a session, a folder and a command."; exit 2; }; run_in "$@" ;;
+  name) [ -n "${2:-}" ] || bad "which session?"; name_of "$2"; echo ;;
+  exec) shift; [ $# -gt 2 ] || bad "exec needs a session, a folder and a command."; run_in "$@" ;;
   "") usage >&2; exit 2 ;;
   *) echo "cathouse: there's no command called $1. Here's the menu:" >&2; usage | sed 1d >&2; exit 2 ;;
 esac

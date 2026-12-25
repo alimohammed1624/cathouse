@@ -133,10 +133,14 @@ if args != ["--version"]:
         # With nothing chosen or used before, it would start on a free model hosted by someone else.
         if not chosen:
             config.setdefault("model", f"cathouse-{provider}/" + favourite(ids))
-    started = not args or args[0] == "run" or args[0].startswith("-")
-    if configured and started and not chosen and "model" not in config and not given("-m", "--model"):
-        sys.exit("cathouse: OpenCode would have started on a free model hosted by someone else, because your gateway gave no "
-                 "models. Check its address and key with  cathouse frontdesk  or choose a model with --model.")
+    if configured and not found:
+        started = not args or args[0] == "run" or args[0].startswith("-")
+        logins = root / "data/opencode/auth.json"
+        # T3 Code would list only those free models, until the server is started again. This way it asks again.
+        serving = args[:1] == ["serve"] and not (logins.is_file() and json.loads(logins.read_text() or "{}"))
+        if serving or started and not chosen and not given("-m", "--model"):
+            sys.exit("cathouse: your gateway gave no models, and OpenCode would use a free one hosted by someone else instead. "
+                     "Check that the gateway is running, and its address and key with  cathouse frontdesk")
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
     # A shared background service registration would point at another room's loopback.
     if args[:1] != ["serve"] and "--standalone" not in args:

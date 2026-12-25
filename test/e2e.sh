@@ -5,7 +5,7 @@ set -uo pipefail
 export PATH="$HOME/.local/bin:$PATH" CATHOUSE_T3_HOME=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}
 export CLAUDE_CONFIG_DIR=$CATHOUSE_T3_HOME/claude
 B=$CATHOUSE_T3_HOME; C=$HOME/.local/share/cathouse/bin/cathouse; W=$(mktemp -d "$HOME/cathouse-e2e.XXXX"); X=${W##*.}; fail=0
-check() { if [[ $2 == *"$3"* ]]; then echo "ok    $1"; else echo "FAIL  $1: wanted '$3', got '${2:0:300}'"; fail=1; fi; }
+check() { if [ -n "$3" ] && [[ $2 == *"$3"* ]]; then echo "ok    $1"; else echo "FAIL  $1: wanted '$3', got '${2:0:300}'"; fail=1; fi; }
 new() { timeout 60 t3 thread start --base-dir "$B" "$W/repo" "$2" --title "$1" ${3:---worktree main --branch "$1"} --provider claudeAgent --model claude-sonnet-5-6 --wait --json </dev/null 2>/dev/null | head -1; }
 say() { timeout 60 t3 thread send --base-dir "$B" "$1" "$2" --wait --json </dev/null 2>/dev/null | head -1 | jq -r '.reply // .error'; }
 state() { incus list "^$($C name "$1")\$" -c s -f csv </dev/null; }
@@ -80,6 +80,9 @@ if [ -x "$HOME/.local/share/cathouse/bin/pi-real" ]; then
   $C run "$W/plain" claude --version </dev/null >/dev/null; $C run "$W/plain" sleep 8 </dev/null & sleep 3
   check "won't swap agents under a running one" "$($C run "$W/plain" pi --version </dev/null 2>&1)" "another agent is still running"; wait $!
 fi
+mkdir "$W/doomed"; $C run "$W/doomed" true </dev/null; rmdir "$W/doomed"
+check "a deleted folder's session can be removed" "$($C checkout "$W/doomed" 2>&1; $C lineup | grep -c doomed)" "0"
+check "wrong usage has its own exit code" "$($C keep "$W/plain" maybe 2>/dev/null; echo "exit=$?")" "exit=2"
 check "commands take a project folder" "$(cd "$W/plain" && $C overnight . && incus config get "$($C name "folder:$W/plain")" user.cathouse.keep </dev/null; $C overnight "$W/plain" off)" "true"
 check "a missing session is explained" "$($C lightsout "$W" 2>&1; echo "exit=$?")" "there's no session for"
 check "a missing folder is explained" "$($C entertain "$W/nowhere" true 2>&1)" "there's no folder at"

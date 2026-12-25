@@ -225,7 +225,10 @@ transcript stays in `~/.t3-cathouse` with the others.
   checkout is refused.
 - Use the providers the installer sets up. Ones you add yourself can bypass cathouse.
 - Push from the app's Git menu. The file viewer, Git actions and browser run outside the containers.
-- Codex chats don't get automatic titles or branch names.
+- Codex chats don't get automatic titles or branch names, and T3 Code warns that it couldn't rename the
+  branch. That's harmless.
+- If your router or proxy started after T3 Code, Pi and OpenCode have no models at first. They come back by
+  themselves within about five minutes, or at once with **Refresh provider status** in T3 Code's settings.
 - Cleanup reads T3 Code's internal database, and the wrappers rely on how T3 Code talks to each
   agent. An update could break them. OpenCode 1.x uses a different protocol and isn't supported.
 - cathouse is unofficial and not affiliated with T3 Code. Report cathouse problems here, not upstream.
