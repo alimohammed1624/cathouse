@@ -21,6 +21,9 @@ die() { printf '%s\n' "cathouse: error: $*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 has_tty() { (: </dev/tty) 2>/dev/null; }
 ask() { printf '%s' "$1" >/dev/tty; IFS= read -r REPLY </dev/tty || REPLY=; }
+secret() { stty -echo </dev/tty; ask "$1"; stty echo </dev/tty; echo >/dev/tty; }
+save() { [ -z "$2" ] || printf '%s=%s\n' "$1" "$2" >>"$env"; }
+gateway() { ask "Address, such as http://192.168.1.10:8317: "; url=${REPLY%/}; url=${url%/v1}; key=; [ -z "$url" ] || { secret "Key: "; key=$REPLY; }; }
 
 # Runs as root. Only does what's missing.
 prepare_system='
@@ -119,12 +122,28 @@ main() {
   CATHOUSE_T3=$t3 bash "$src/setup.sh" </dev/null
 
   env=$HOME/.config/cathouse/env
-  if ! grep -qE '^(ANTHROPIC|CATHOUSE_CODEX)_' "$env" && has_tty && [ "${CATHOUSE_YES:-0}" != 1 ]; then
-    say "Where should agents find their models? Press Enter to skip and edit $env later."
-    ask "CLIProxyAPI address, such as http://192.168.1.10:8317: "; url=${REPLY%/}; url=${url%/v1}
-    if [ -n "$url" ]; then
-      stty -echo </dev/tty; ask "Key (hidden; containers can read it, so use one you can revoke): "; stty echo </dev/tty; echo >/dev/tty
-      printf 'ANTHROPIC_BASE_URL=%s\nANTHROPIC_AUTH_TOKEN=%s\nCATHOUSE_CODEX_URL=%s/v1\nCATHOUSE_CODEX_KEY=%s\n' "$url" "$REPLY" "$url" "$REPLY" >>"$env"
+  if ! grep -qE '^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN|CATHOUSE_CODEX_)' "$env" && has_tty && [ "${CATHOUSE_YES:-0}" != 1 ]; then
+    say "How should agents reach their models? You can change this later in $env."
+    echo "  Containers can read what you enter here, so use keys you can revoke."
+    if have claude; then
+      echo; echo "Claude:  1) Claude plan   2) Anthropic API key   3) your own gateway, such as CLIProxyAPI   Enter) skip"
+      ask "Choose: "
+      case $REPLY in
+        1) echo "Run  claude setup-token  in another terminal, then paste the token here."
+           secret "Token: "; save CLAUDE_CODE_OAUTH_TOKEN "$REPLY" ;;
+        2) secret "API key: "; save ANTHROPIC_API_KEY "$REPLY" ;;
+        3) gateway; save ANTHROPIC_BASE_URL "$url"; save ANTHROPIC_AUTH_TOKEN "$key" ;;
+      esac
+    fi
+    if have codex; then
+      echo; echo "Codex:   1) ChatGPT plan   2) OpenAI API key   3) your own gateway, such as CLIProxyAPI   Enter) skip"
+      ask "Choose: "
+      case $REPLY in
+        1) mkdir -p "$HOME/.local/share/cathouse/login"   # an empty folder, as whatever is there gets shared
+           "$HOME/.local/bin/cathouse" run "$HOME/.local/share/cathouse/login" codex login --device-auth </dev/tty || say "Codex sign-in didn't finish. Try again with:  cathouse run <folder> codex login --device-auth" ;;
+        2) secret "API key: "; save CATHOUSE_CODEX_KEY "$REPLY"; [ -z "$REPLY" ] || save CATHOUSE_CODEX_URL https://api.openai.com/v1 ;;
+        3) [ -n "${url:-}" ] || gateway; [ -z "$url" ] || save CATHOUSE_CODEX_URL "$url/v1"; save CATHOUSE_CODEX_KEY "$key" ;;
+      esac
     fi
   fi
   if [ ! -x "$t3" ]; then
