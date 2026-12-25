@@ -9,11 +9,14 @@
 #   motel guests                     list the containers
 #   motel housekeeping               remove archived and deleted chats' containers, stop idle ones, refresh folders
 set -euo pipefail
-BASE=${MOTEL_BASE:-motel-base/ready}
 T3_PORT=${MOTEL_T3_PORT:-3780}
 T3_HOME=${MOTEL_T3_HOME:-$HOME/.t3-motel}
 DB=$T3_HOME/userdata/statev2.sqlite
 CLAUDE=${MOTEL_REAL_CLAUDE:-$HOME/.local/bin/claude}
+CODEX=$(dirname "$(readlink -f "$0")")/codex-real
+BASE=motel-base/ready
+[ ! -x "$CODEX" ] || BASE=motel-base/codex
+BASE=${MOTEL_BASE:-$BASE}
 GRACE=${MOTEL_ARCHIVE_GRACE:-60}   # seconds; archiving a chat can be undone
 IDLE=${MOTEL_IDLE:-1800}           # seconds without activity before a container is stopped
 MAX=${MOTEL_MAX_RUNNING:-3}        # containers running at once
@@ -43,6 +46,18 @@ mounts_for() { # cwd -> lines of: device, source, path in container, read-only
   mkdir -p "$cfg" "$T3_HOME/userdata/attachments" || return 1
   printf 'claude\t%s\t%s\tfalse\n' "$cfg" "$cfg"
   printf 'attach\t%s\t%s\tfalse\n' "$T3_HOME/userdata/attachments" "$T3_HOME/userdata/attachments"
+  if [ -x "$CODEX" ]; then
+    local real; real=$(readlink -f "$CODEX")
+    printf 'codex\t%s\t%s\tfalse\n' "$T3_HOME/codex" "$T3_HOME/codex"
+    printf 'codexcli\t%s\t/usr/local/bin/codex\ttrue\n' "$real"
+    local bundle=${real%/bin/codex}
+    if [ -d "$bundle/codex-resources" ]; then
+      printf 'codexres\t%s\t/usr/local/codex-resources\ttrue\n' "$bundle/codex-resources"
+    fi
+    if [ -f "$bundle/bin/codex-code-mode-host" ]; then
+      printf 'codexmode\t%s\t/usr/local/bin/codex-code-mode-host\ttrue\n' "$bundle/bin/codex-code-mode-host"
+    fi
+  fi
   printf 'cli\t%s\t/usr/local/bin/claude\ttrue\n' "$(readlink -f "$CLAUDE")"
 }
 
@@ -53,7 +68,7 @@ sync_mounts() { # container cwd; re-attaches folders if any moved, or was delete
   want=$(while IFS=$'\t' read -r dev src path ro; do echo "$dev $src $path $(stat -Lc %d:%i "$src")" || exit 1; done <<<"$list" | sha256sum | cut -c1-16) || return 1
   [ "$(incus config get "$n" user.motel.mounts </dev/null)" != "$want" ] || return 0
   for dev in $(incus config device list "$n" </dev/null); do
-    case $dev in trees|work|git*|claude|attach|cli|env) q config device remove "$n" "$dev" || return 1 ;; esac
+    case $dev in trees|work|git*|claude|attach|cli|codex*|env) q config device remove "$n" "$dev" || return 1 ;; esac
   done
   while IFS=$'\t' read -r dev src path ro; do
     q config device add "$n" "$dev" disk source="$src" path="$path" readonly="$ro" shift=true || return 1
@@ -121,7 +136,7 @@ run_in() { # thread-id cwd cmd...
   f=$(mktemp "$RUN/$n/env.XXXXXX")
   while IFS= read -r -d '' kv; do
     case $kv in
-      ANTHROPIC_*|CLAUDE_*|CLAUDECODE=*|T3CODE_THREAD_ID=*|T3CODE_PROJECT_ROOT=*|T3CODE_WORKTREE_PATH=*|MCP_*|DISABLE_*|ENABLE_*|MAX_*|LANG=*|TERM=*|COLORTERM=*)
+      CODEX_HOME=*|CODEX_INTERNAL_ORIGINATOR_OVERRIDE=*|MOTEL_CODEX_KEY=*|ANTHROPIC_*|CLAUDE_*|CLAUDECODE=*|T3CODE_THREAD_ID=*|T3CODE_PROJECT_ROOT=*|T3CODE_WORKTREE_PATH=*|MCP_*|DISABLE_*|ENABLE_*|MAX_*|LANG=*|TERM=*|COLORTERM=*)
         printf 'export %s=%q\n' "${kv%%=*}" "${kv#*=}" >>"$f" ;;
     esac
   done < <(env -0)

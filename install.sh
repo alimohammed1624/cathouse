@@ -12,17 +12,37 @@ ENVFILE=$HOME/.config/motel/env
 UNITS=$HOME/.config/systemd/user
 
 [ "$(id -u)" != 0 ] || { echo "Run this as your normal user, not root." >&2; exit 1; }
-for c in incus t3 claude git jq sqlite3; do command -v "$c" >/dev/null || { echo "Missing: $c" >&2; exit 1; }; done
+for c in incus t3 claude git jq sqlite3 python3; do command -v "$c" >/dev/null || { echo "Missing: $c" >&2; exit 1; }; done
 incus list </dev/null >/dev/null 2>&1 || { echo "Can't talk to Incus. Is it initialised, and are you in the incus-admin group?" >&2; exit 1; }
 
 mkdir -p "$APP" "$UNITS" "$(dirname "$ENVFILE")" "$T3_HOME/userdata" "$T3_HOME/claude"
 cp -r "$SRC/bin" "$SRC/shell" "$APP/"
 mkdir -p "$HOME/.local/bin"; ln -sf "$APP/bin/motel" "$HOME/.local/bin/motel"
+CODEX=$(command -v codex || true)
+if [ -n "$CODEX" ]; then
+  CODEX=$(readlink -f "$CODEX")
+  if [ "$(head -c 4 "$CODEX")" != $'\x7fELF' ]; then
+    # npm installs a JS launcher alongside the platform-specific native package.
+    package=$(dirname "$(dirname "$CODEX")")
+    CODEX=
+    for root in "$package" "$package"/node_modules/@openai/codex-linux-* "$package"/../codex-linux-*; do
+      native=$root/vendor/$(uname -m)-unknown-linux-musl/bin/codex
+      if [ -x "$native" ]; then CODEX=$(readlink -f "$native"); break; fi
+    done
+  fi
+  [ -n "$CODEX" ] && [ -x "$CODEX" ] || { echo "Cannot find the native Codex executable." >&2; exit 1; }
+  mkdir -p "$T3_HOME/codex"
+else
+  rm -f "$APP/bin/codex-real"
+fi
 if [ ! -f "$ENVFILE" ]; then
   (umask 077; cat >"$ENVFILE" <<E
 # How agents reach the model. Use a key you can revoke: every chat container can read it.
 #ANTHROPIC_BASE_URL=http://10.0.0.1:8317
 #ANTHROPIC_AUTH_TOKEN=
+# Codex through CLIProxyAPI (use the address reachable from containers).
+#MOTEL_CODEX_URL=http://10.0.0.1:8317/v1
+#MOTEL_CODEX_KEY=
 # Limits for each container.
 MOTEL_CPU=2
 MOTEL_MEM=2GiB
@@ -52,8 +72,29 @@ if ! incus info motel-base </dev/null >/dev/null 2>&1; then
   trap - ERR
 fi
 
+# Also upgrade an existing Claude-only installation. Ubuntu's AppArmor
+# profiles let bubblewrap create the namespaces for sandboxed Codex turns.
+if [ -n "$CODEX" ]; then
+  if ! incus snapshot list motel-base -c n -f csv </dev/null | grep -qx codex; then
+    incus start motel-base </dev/null
+    trap 'incus stop -f motel-base </dev/null' ERR
+    incus exec motel-base --env DEBIAN_FRONTEND=noninteractive -- bash -ec '
+      apt-get -o Acquire::Retries=5 update -qq
+      apt-get install -y -qq --no-install-recommends apparmor bubblewrap zsh >/dev/null
+      apt-get clean' </dev/null
+    incus stop motel-base </dev/null
+    trap - ERR
+    incus snapshot create motel-base codex </dev/null
+  fi
+  ln -sfn "$CODEX" "$APP/bin/codex-real"
+fi
+
 S=$T3_HOME/userdata/settings.json; [ -f "$S" ] || echo '{}' >"$S"
 jq --arg b "$APP/bin/claude" '.defaultThreadEnvMode //= "worktree" | .providerInstances.claudeAgent = ((.providerInstances.claudeAgent // {}) * {driver:"claudeAgent", enabled:true, config:{binaryPath:$b}})' "$S" >"$S.new" && mv "$S.new" "$S"
+
+jq --arg b "$APP/bin/codex" --arg home "$T3_HOME/codex" --arg real "$CODEX" '
+  .providerInstances.codex = ((.providerInstances.codex // {}) *
+    {driver:"codex", enabled:($real != ""), config:{binaryPath:$b, homePath:$home}})' "$S" >"$S.new" && mv "$S.new" "$S"
 
 cat >"$UNITS/motel.service" <<E
 [Unit]

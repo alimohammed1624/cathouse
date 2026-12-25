@@ -1,4 +1,4 @@
-"""Stand-in for the Anthropic Messages API. 'RUN: cmd' makes the agent run cmd; other text reports what history it was sent."""
+"""Stand-in for Anthropic Messages and OpenAI Responses. 'RUN: cmd' makes the agent run cmd; other text reports what history it was sent."""
 import json, re, sys, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 def text(c): return c if isinstance(c, str) else "\n".join(b.get("text", "") for b in c if b.get("type") == "text")
@@ -8,8 +8,39 @@ class H(BaseHTTPRequestHandler):
     def out(self, body, kind="application/json"):
         self.send_response(200); self.send_header("content-type", kind); self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_GET(self): self.out(b'{"data":[]}')
+    def openai(self, req):
+        items = req["input"]
+        last = next(m for m in reversed(items) if m.get("role") != "developer")
+        content = "\n".join(b.get("text", "") for b in last.get("content", []) if isinstance(b, dict))
+        command = re.findall(r"^RUN: (.+)$", content, re.M)
+        ident = uuid.uuid4().hex
+        session = re.search(r"session ID (\d+)", str(last.get("output", "")))
+        if command or session:
+            if session:
+                name = "write_stdin"
+                args = {"session_id": int(session[1]), "chars": "from-stdin\n", "yield_time_ms": 1000}
+            else:
+                name = "exec_command"
+                args = {"cmd": command[-1], "yield_time_ms": 30000}
+                shell = re.search(r"^SHELL: (.+)$", content, re.M)
+                if shell: args["shell"] = shell[1]
+                if "TTY:" in content: args.update(tty=True, yield_time_ms=200)
+            item = dict(type="function_call", name=name, call_id="call_"+ident, id="fc_"+ident, arguments=json.dumps(args))
+        else:
+            if last["type"] == "function_call_output":
+                result = "RESULT: " + str(last["output"])
+            else:
+                users = [m for m in items if m.get("role") == "user"]
+                result = "SEEN: " + ",".join(dict.fromkeys(re.findall(r"CODEWORD-\w+", json.dumps(users))))
+            item = dict(type="message", id="msg_"+ident, role="assistant", content=[dict(type="output_text", text=result)])
+        response = dict(id="resp_"+ident, model=req["model"], output=[item], status="completed")
+        events = [dict(type="response.created", response={**response, "output": [], "status": "in_progress"}),
+                  dict(type="response.output_item.done", output_index=0, item=item),
+                  dict(type="response.completed", response=response)]
+        self.out("".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode(), "text/event-stream")
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+        if self.path.endswith("/responses"): return self.openai(req)
         if "count_tokens" in self.path: return self.out(b'{"input_tokens":10}')
         msgs = [m for m in req.get("messages", []) if m["role"] == "user"]
         last = msgs[-1]["content"] if msgs else ""

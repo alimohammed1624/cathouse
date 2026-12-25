@@ -10,7 +10,7 @@ new() { timeout 60 t3 thread start --base-dir "$B" "$W/repo" "$2" --title "$1" $
 say() { timeout 60 t3 thread send --base-dir "$B" "$1" "$2" --wait --json </dev/null 2>/dev/null | head -1 | jq -r '.reply // .error'; }
 state() { incus list "^$($C name "$1")\$" -c s -f csv </dev/null; }
 tree() { git -C "$W/repo" worktree list --porcelain | sed -n "s/^worktree //p" | grep -- "-$1-\|/$1-"; }
-cleanup() { for t in "${T1:-}" "${T2:-}" "${T3:-}" "e2e-multi-$X" "e2e-bad-$X"; do [ -z "$t" ] || "$C" checkout "$t" >/dev/null 2>&1; done; }
+cleanup() { for t in "${T1:-}" "${T2:-}" "${T3:-}" "${T4:-}" "e2e-int-$X" "e2e-multi-$X" "e2e-bad-$X"; do [ -z "$t" ] || "$C" checkout "$t" >/dev/null 2>&1 & done; wait; }
 trap cleanup EXIT
 
 mkdir "$W/repo"; git -C "$W/repo" init -q -b main; git -C "$W/repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
@@ -26,9 +26,14 @@ check "chat 2 has them at the same time" "$(cat "$W/2")" "port=200 docker="
 
 web() { say "$1" "RUN: mkdir -p /tmp/w && echo page-$2 >/tmp/w/index.html; (cd /tmp/w && setsid python3 -m http.server 4321 >/dev/null 2>&1 &); sleep 1; echo up" >/dev/null; }
 pages() { journalctl --user -u motel-ports -o cat --no-pager --since "$S" | sed -n "s/.*port 4321 is at //p" | while read -r u; do curl -s -m 3 "$u"; done | sort | paste -sd' '; }
-S=$(date '+%F %T'); web "$T1" one & web "$T2" two & wait; sleep 8
+S=$(date '+%F %T'); web "$T1" one & web "$T2" two & wait
+for _ in {1..12}; do [[ $(pages) == *"page-one page-two"* ]] && break; sleep .5; done
 check "both chats' dev servers are reachable from here" "$(pages)" "page-one page-two"
-pkill -TERM -f "motel-ports forward .*/$($C name "$T1")-4321 "; sleep 7
+pkill -TERM -f "motel-ports forward .*/$($C name "$T1")-4321 "
+for _ in {1..12}; do
+  journalctl --user -u motel-ports -o cat --no-pager --since "$S" | grep -q "$($C name "$T1"): port 4321 stopped" && break
+  sleep .5
+done
 check "stopping one from T3 Code stops the real server" "$(incus exec "$($C name "$T1")" -- sh -c 'curl -s -m 2 localhost:4321 || echo stopped' </dev/null)" "stopped"
 check "and leaves the other running" "$(incus exec "$($C name "$T2")" -- curl -s -m 2 localhost:4321 </dev/null)" "page-two"
 
@@ -54,4 +59,36 @@ check "changing the sheets gives a clean container" "$(incus exec "$n" -- sh -c 
 "$C" checkout "e2e-multi-$X"; n=$(MOTEL_DISK=2GiB $C checkin "e2e-multi-$X" "$W/multi")
 check "a chat can't go over its disk limit" "$(incus exec "$n" -- sh -c 'fallocate -l 3G /big 2>&1; rm -f /big' </dev/null)" "quota exceeded"
 check "the limit stops an idle chat to make room" "$(MOTEL_MAX_RUNNING=2 $C stop "e2e-multi-$X"; MOTEL_MAX_RUNNING=2 $C checkin "e2e-multi-$X" "$W/multi" 2>&1; incus list '^motel-' status=running -c n -f csv </dev/null | wc -l | sed 's/^/running=/')" "running=2"
+if [ -x "${C%/*}/codex-real" ]; then
+  cleanup
+  T1= T2=
+  model=${MOTEL_TEST_MODEL:-gpt-6.3-astra}
+  MOTEL_CODEX_URL=$(sed -n 's/^MOTEL_CODEX_URL=//p' "$HOME/.config/motel/env" | tail -1)
+  export MOTEL_CODEX_URL
+  codex_chat() {
+    timeout 40 t3 thread start --base-dir "$B" "$W/repo" "CODEWORD-$1
+SHELL: $2
+RUN: cat /proc/sys/kernel/hostname > host; cat host > /tmp/motel-$X; sleep 1; echo shell=\$0; cat /tmp/motel-$X" \
+      --title "$1" --worktree main --branch "$1" --provider codex --model "$model" --wait --json </dev/null | head -1
+  }
+  codex_chat "c$X" /bin/sh >"$W/3" & codex_chat "d$X" /bin/bash >"$W/4" & wait
+  T3=$(jq -r .threadId "$W/3"); T4=$(jq -r .threadId "$W/4")
+  n=$($C name "$T3"); m=$($C name "$T4")
+  check "Codex sh in chat 1" "$(cat "$W/3")" "$n"
+  check "Codex bash in chat 2" "$(cat "$W/4")" "$m"
+  check "Codex wrote each worktree" "$(cat "$(tree "c$X")/host" "$(tree "d$X")/host" | paste -sd' ')" "$n $m"
+  check "Codex did not write host /tmp" "$(test ! -e "/tmp/motel-$X" && echo clean)" clean
+  check "Codex explicitly selects zsh" "$(say "$T3" 'SHELL: zsh
+RUN: echo "${ZSH_VERSION:+zsh}-$(hostname)"')" "zsh-$n"
+  check "Codex interactive stdin" "$(say "$T4" 'TTY:
+RUN: read x; echo "$x-$(hostname)"')" "from-stdin-$m"
+  timeout 30 python3 "$(dirname "$0")/interrupt.py" "e2e-int-$X" "$(tree "d$X")" "$model" "$W/repo" >"$W/int" </dev/null &
+  interrupt=$!
+  "$C" checkout "$T3"
+  check "Codex remembers a deleted container's chat" "$(say "$T3" "where were we?")" "CODEWORD-c$X"
+  check "Codex resumes in a clean container" "$(say "$T3" "RUN: test ! -e /tmp/motel-$X && echo fresh-\$(hostname)")" "fresh-$n"
+  wait "$interrupt"
+  check "Codex interrupt stops a sandboxed process" "$(cat "$W/int")" stopped
+  check "Codex refuses the shared checkout" "$(cat "$W/int")" refused
+fi
 [ $fail = 0 ] && echo "All passed" || echo "Some failed"; exit $fail

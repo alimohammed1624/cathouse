@@ -1,0 +1,212 @@
+#!/usr/bin/python3 -I
+"""Present T3 with one stdio app-server. Only discovery and history run locally."""
+import asyncio
+import itertools
+import json
+import os
+from pathlib import Path
+import sys
+
+HERE = Path(__file__).resolve().parent
+REAL = str((HERE / "codex-real").resolve())
+ARGS = sys.argv[1:]
+LOCAL = {
+    "initialize", "initialized", "account/read", "account/rateLimits/read",
+    "model/list", "skills/list", "plugin/installed", "config/read", "configRequirements/read",
+    "thread/read", "thread/list", "thread/loaded/list", "thread/archive", "thread/unarchive",
+    "thread/name/set", "thread/unsubscribe",
+}
+LOAD = {"thread/start", "thread/resume", "thread/fork"}
+THREAD = "shell_environment_policy.set.T3CODE_THREAD_ID"
+sequence = itertools.count()
+questions = {}  # T3-facing request id -> (app-server, original id)
+owners = {}     # native Codex thread id -> app-server
+resume = {}     # load options for replacing a stopped or deleted container
+rooms = {}      # T3 thread id -> app-server startup task
+
+
+def encode(message):
+    return json.dumps(message, separators=(",", ":")).encode() + b"\n"
+
+
+def emit(message):
+    sys.stdout.buffer.write(encode(message))
+    sys.stdout.buffer.flush()
+
+
+class Server:
+    def __init__(self, process, room):
+        self.process = process
+        self.room = room
+        self.pending = {}
+        self.approvals = {}
+        self.commands = {}  # process id -> turn id
+        self.reader = asyncio.create_task(self.receive())
+
+    def send(self, message):
+        self.process.stdin.write(encode(message))
+
+    async def request(self, method, params, ident=None):
+        if self.reader.done():
+            raise RuntimeError("Codex app-server exited")
+        if ident is None:
+            ident = f"motel-{next(sequence)}"
+        reply = self.pending[ident] = asyncio.get_running_loop().create_future()
+        self.send(dict(id=ident, method=method, params=params))
+        return await reply
+
+    async def receive(self):
+        try:
+            async for line in self.process.stdout:
+                msg = json.loads(line)
+                if "method" not in msg:
+                    self.pending.pop(msg["id"]).set_result(msg)
+                    continue
+                if "id" in msg:
+                    # Two servers can both ask for approval with id 0.
+                    ident = next(sequence)
+                    questions[ident] = self, msg["id"]
+                    self.approvals[msg["id"]] = ident
+                    msg["id"] = ident
+                if msg["method"] == "serverRequest/resolved":
+                    params = msg["params"]
+                    params["requestId"] = self.approvals.pop(params["requestId"])
+                    questions.pop(params["requestId"], None)
+                if msg["method"] in ("item/started", "item/completed"):
+                    params = msg["params"]
+                    item = params["item"]
+                    if item["type"] == "commandExecution" and item.get("processId"):
+                        if msg["method"] == "item/started":
+                            self.commands[item["processId"]] = params["turnId"]
+                        else:
+                            self.commands.pop(item["processId"], None)
+                if self.room and msg["method"] == "thread/started":
+                    owners[msg["params"]["thread"]["id"]] = self
+                if msg["method"] == "thread/closed":
+                    tid = msg["params"]["threadId"]
+                    if owners.get(tid) is self:
+                        del owners[tid]
+                emit(msg)
+        finally:
+            self.process.stdin.close()
+            if self.room:
+                rooms.pop(self.room, None)
+            for tid, server in list(owners.items()):
+                if server is self:
+                    del owners[tid]
+                    emit(dict(method="thread/closed", params=dict(threadId=tid)))
+            for ident, (server, _) in list(questions.items()):
+                if server is self:
+                    del questions[ident]
+            for reply in self.pending.values():
+                if not reply.done():
+                    reply.set_exception(RuntimeError("Codex app-server exited"))
+
+
+async def launch(room=None, cwd=None):
+    cmd = [REAL] if not room else [HERE / "motel", "exec", room, cwd, "/usr/local/bin/codex"]
+    process = await asyncio.create_subprocess_exec(
+        *cmd, *ARGS, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=128 << 20)
+    server = Server(process, room)
+    if room:
+        reply = await server.request("initialize", initialization)
+        if "error" in reply:
+            process.stdin.close()
+            raise RuntimeError(reply["error"]["message"])
+        server.send(dict(method="initialized"))
+    return server
+
+
+async def guest(room, cwd, tid):
+    if not os.getenv("MOTEL_CODEX_KEY") or not os.getenv("MOTEL_CODEX_URL"):
+        raise RuntimeError("Set MOTEL_CODEX_URL and MOTEL_CODEX_KEY in motel's env file")
+    if room not in rooms and not cwd and tid:
+        history = await local.request("thread/read", dict(threadId=tid, includeTurns=False))
+        cwd = history["result"]["thread"]["cwd"]
+    if room not in rooms:
+        if not cwd:
+            raise RuntimeError("missing chat worktree")
+        rooms[room] = asyncio.create_task(launch(room, cwd))
+    task = rooms[room]
+    try:
+        return await task
+    except Exception:
+        if rooms.get(room) is task:
+            del rooms[room]
+        raise
+
+
+async def route(msg):
+    global initialization
+    try:
+        if "method" not in msg:
+            server, ident = questions.pop(msg["id"])
+            server.send({**msg, "id": ident})
+            return
+        method, params = msg["method"], msg.get("params") or {}
+        tid = params.get("threadId")
+        server = owners.get(tid)
+        if method == "initialize":
+            initialization = params
+        if method in LOAD:
+            room = (params.get("config") or {}).get(THREAD)
+            if room:
+                server = await guest(room, params.get("cwd"), tid)
+            elif method != "thread/resume":
+                raise RuntimeError("missing T3 thread id")
+        # T3 can keep the shared connection alive across a checkout. It then
+        # sends turn/start directly, without another thread/resume.
+        elif not server and method == "turn/start" and tid in resume:
+            options = resume[tid]
+            server = await guest(options["config"][THREAD], params.get("cwd") or options["cwd"], tid)
+            loaded = await server.request("thread/resume", options)
+            if "error" in loaded:
+                return emit({**loaded, "id": msg["id"]})
+            owners[tid] = server
+        if not server:
+            if method not in LOCAL:
+                raise RuntimeError(f"no chat container for {method}")
+            server = local
+        if "id" not in msg:
+            server.send(msg)
+            return
+        reply = await server.request(method, msg.get("params"), msg["id"])
+        # Unified exec can leave a command running after turn/interrupt.
+        # Stop only this turn's processes, preserving older dev servers.
+        if method == "turn/interrupt" and "result" in reply:
+            for pid, turn in list(server.commands.items()):
+                if turn == params["turnId"]:
+                    await server.request("thread/backgroundTerminals/terminate",
+                                         dict(threadId=tid, processId=pid))
+        if method in LOAD and "result" in reply:
+            thread = reply["result"]["thread"]
+            owners[thread["id"]] = server
+            if room:
+                resume[thread["id"]] = dict(threadId=thread["id"], cwd=thread["cwd"],
+                                            config=params["config"], excludeTurns=True)
+        emit(reply)
+    except Exception as e:
+        if "id" in msg and "method" in msg:
+            emit(dict(id=msg["id"], error=dict(code=-32603, message=f"motel: {e}")))
+
+
+async def main():
+    global local
+    local = await launch()
+    stdin = asyncio.StreamReader(limit=128 << 20)
+    await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(stdin), sys.stdin)
+    tasks = set()
+    async for line in stdin:
+        task = asyncio.create_task(route(json.loads(line)))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+
+if ARGS in (["--version"], ["-V"], ["mcp", "list", "--json"]):
+    os.execv(REAL, [REAL, *ARGS])
+if ARGS[:1] != ["app-server"]:
+    sys.exit("motel: Codex chat commands require an app-server thread")
+url = json.dumps(os.getenv("MOTEL_CODEX_URL", "http://127.0.0.1:1"))
+ARGS += ["-c", 'model_provider="motel"', "-c",
+         'model_providers.motel={name="CLIProxyAPI",env_key="MOTEL_CODEX_KEY",wire_api="responses",base_url=' + url + '}']
+asyncio.run(main())
