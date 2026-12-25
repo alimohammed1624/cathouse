@@ -110,7 +110,7 @@ Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin SHELL=$APP/shell/
 Environment=CATHOUSE_T3_HOME=$T3_HOME CATHOUSE_T3_PORT=$PORT CLAUDE_CONFIG_DIR=$T3_HOME/claude
 EnvironmentFile=$ENVFILE
 WorkingDirectory=$HOME
-ExecStart=$T3 serve --base-dir $T3_HOME --host 127.0.0.1 --port $PORT --no-browser
+ExecStart=$T3 serve --base-dir $T3_HOME --host ${CATHOUSE_BIND:-127.0.0.1} --port $PORT --no-browser
 Restart=on-failure
 [Install]
 WantedBy=default.target
@@ -119,7 +119,7 @@ cat >"$UNITS/cathouse-ports.service" <<E
 [Unit]
 Description=Show dev servers from chats' containers in T3 Code
 [Service]
-Environment=CATHOUSE_T3_PORT=$PORT
+Environment=CATHOUSE_T3_PORT=$PORT CATHOUSE_BIND=${CATHOUSE_BIND:-127.0.0.1} CATHOUSE_PORTS=${CATHOUSE_PORTS:-}
 ExecStart=$APP/bin/cathouse-ports
 Restart=on-failure
 [Install]
