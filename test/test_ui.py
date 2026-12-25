@@ -179,6 +179,17 @@ esac
         self.send(409, action="kickout", name="cathouse-aaaaaaaaaaaa", id="uuid-2")
         self.assertNotIn("delete", (self.folder / "calls").read_text())
 
+    def test_names(self):
+        for folder, expected in (
+            ("/work/app", ("app", "/work/app", "/work/app")),
+            (f"{self.folder}/code/client-a/web", ("web", "~/code/client-a/web", "~/code/client-a/web")),
+            (f"{self.folder}/a/b/c/d/web", ("web", "~/…/d/web", "~/a/b/c/d/web")),
+            (f"{self.folder}/worktrees/shop/fix-0123456789abcdef", ("shop/fix", "T3 Code chat", "T3 Code chat")),
+        ):
+            (self.folder / "incus").write_text(f"#!/bin/sh\necho 'cathouse-123456789abc,RUNNING,,{folder},false,u'\n")
+            room = self.status()["sessions"][0]
+            self.assertEqual((room["project"], room["where"], room["path"]), expected)
+
     def test_login_input(self):
         for data in (dict(provider="pi", step="start"), dict(provider="claude", step="code", code="x\nrm")):
             result = self.request(self.route + "action", {"action": "login", **data}, 400 if data["provider"] == "pi" else 200)

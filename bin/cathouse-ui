@@ -188,11 +188,23 @@ def active(unit):
     return run("systemctl", "--user", "is-active", unit, timeout=4) == "active\n"
 
 
+def place(cwd):
+    """A folder as people know it: name, short place and full place. T3 Code's worktrees read as project/branch."""
+    path = Path(cwd)
+    if path.is_relative_to(T3_HOME / "worktrees"):
+        name = re.sub(r"-[0-9a-f]{16}$", "", str(path.relative_to(T3_HOME / "worktrees")))
+        return dict(project=name, where="T3 Code chat", path="T3 Code chat")
+    full = "~/" + str(path.relative_to(HOME)) if path.is_relative_to(HOME) else str(path)
+    parts = full.split("/")
+    short = "/".join([parts[0], "…", *parts[-2:]]) if len(parts) > 4 else full
+    return dict(project=path.name or "Unknown project", where=short, path=full)
+
+
 def sessions():
     rows = run("incus", "list", "^" + SESSION + "$", "-c", "n,s,m,user.cathouse.cwd,user.cathouse.keep,volatile.uuid", "-f", "csv")
     if rows is None:
         return None
-    return [dict(name=n, state=state.lower(), memory=mem, project=Path(cwd).name or "Unknown project",
+    return [dict(place(cwd), name=n, state=state.lower(), memory=mem,
                  keep=keep == "true", id=uuid)
             for n, state, mem, cwd, keep, uuid in csv.reader(rows.splitlines())
             if re.fullmatch(SESSION, n) and Path(cwd).parent != LOGIN_DIR]
@@ -235,6 +247,7 @@ REASONS = [
     (rb"code wasn't accepted", "That code wasn’t accepted. Sign in again to get a new one."),
     (rb"error sending request|ENOTFOUND|ECONN|fetch failed", "The sign-in service couldn’t be reached. Check your connection."),
     (rb"file watchers", "Too many containers are running for this computer’s Linux limits. Stop one, or run the installer again."),
+    (rb"(?i)incus|unix\.socket", "Incus isn’t responding, so the sign-in couldn’t start. Restarting this computer usually fixes that."),
 ]
 logins = {name: {"state": "idle"} for name in LOGINS}
 attempts = dict.fromkeys(LOGINS, 0)
@@ -350,7 +363,7 @@ def command(*args, timeout=150):
 
 def unchanged(sent, current):
     if sent != current:
-        raise Conflict("These settings were changed somewhere else since you opened them. Check them, then save again.")
+        raise Conflict("These settings were changed somewhere else since you opened them. Check them, then try again.")
 
 
 def action(data):
@@ -377,6 +390,8 @@ def action(data):
     elif cmd == "restart" and has_t3():
         if run("systemctl", "--user", "restart", "cathouse.service", timeout=90) is None:
             raise Problem("T3 Code did not restart. Check the cathouse user service.")
+        if not active("cathouse.service"):
+            raise Problem("T3 Code was restarted but isn’t running. Check the cathouse user service.")
     elif cmd == "changethesheets":
         return {"count": len(command(cmd, timeout=180).splitlines())}
     elif cmd in ("turnon", "pullout", "roundtwo", "kickout", "allnighter"):
@@ -398,7 +413,7 @@ def action(data):
             raise Conflict("That session got a fresh container since you opened this page. Check it, then try again.")
         command(cmd, name, *extra)
         on = {r["name"] for r in sessions() or [] if r["state"] == "running"}
-        return {"stopped": [r["project"] for r in rooms if r["state"] == "running" and r["name"] not in on | {name}]}
+        return {"stopped": [r["name"] for r in rooms if r["state"] == "running" and r["name"] not in on | {name}]}
     else:
         raise Problem("Unknown action.")
     return {}

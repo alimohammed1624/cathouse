@@ -90,6 +90,7 @@ td:nth-child(4),th:nth-child(4){text-align:center}
 td:nth-child(3){font:13px var(--mono)}
 .project{display:flex;align-items:center;gap:12px}
 .project strong{display:block;font-size:16px;max-width:clamp(120px,14vw,205px);white-space:normal;overflow-wrap:anywhere}
+.where{display:block;font-size:13px;color:var(--muted);overflow-wrap:anywhere;max-width:clamp(120px,14vw,205px)}
 .project code{font-size:11px;color:var(--muted)}
 .fob{width:32px;height:46px;color:var(--brass)}
 .pill{display:inline-flex;align-items:center;gap:6px;color:var(--muted);background:var(--paper);font-size:12px;font-weight:600;border-radius:30px;padding:4px 10px}
@@ -138,6 +139,8 @@ h3{font-size:18px;letter-spacing:-.35px}
 .signin .code{font:700 24px/1.3 var(--mono);letter-spacing:2px;user-select:all}
 .signing .save{display:none}
 .signin ol{margin:0;padding-left:20px;display:grid;gap:10px}
+.problem:empty{display:none}.problem{color:var(--accent);font-weight:600;font-size:14px}
+.which{display:grid;gap:2px;padding:10px 14px;margin-bottom:12px;border-radius:10px;background:var(--wash);overflow-wrap:anywhere}
 .others{margin-top:22px;display:grid;gap:6px}
 .others h3{font-size:17px}
 .logo{width:36px;height:36px;display:grid;place-items:center;background:var(--wash);color:var(--accent);border-radius:11px}
@@ -170,7 +173,7 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
  .fob{display:none}.tools{padding-inline:18px}.bar{gap:14px}
 }
 @media(max-width:1020px){
- .grid{grid-template-columns:1fr}.fob{display:block}.project strong{max-width:22vw}
+ .grid{grid-template-columns:1fr}.fob{display:block}.project strong,.where{max-width:22vw}
  #health:has(#t3:not([hidden])){display:grid;grid-template-columns:1fr 1fr;gap:32px}
  #t3{border:none;margin:0;padding:0}.bar{gap:8px}nav a{padding:9px 7px}
  .hero{min-height:178px}.hero p{font-size:18px}.art{right:0}
@@ -179,7 +182,7 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
  .bar{flex-wrap:wrap;padding:14px 0 7px;justify-content:space-between}.brand{font-size:31px}.brand svg{width:34px}
  nav{order:3;width:100%;margin:0;justify-content:space-between;gap:0}nav a{font-size:13px}
  .providers{grid-template-columns:1fr}.limits{grid-template-columns:repeat(2,1fr)}
- .hero p{max-width:300px}.fob{display:none}.project strong{max-width:23vw}
+ .hero p{max-width:300px}.fob{display:none}.project strong,.where{max-width:23vw}
 }
 @media(max-width:680px){
  .wrap{width:92%}.head{gap:12px;padding:17px 16px}.head .split{flex-wrap:wrap}
@@ -190,7 +193,7 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
  table,tbody{display:block}thead{position:absolute;clip-path:inset(50%);height:1px;overflow:hidden}
  tr{display:grid;grid-template-columns:1fr auto;gap:12px 10px;align-items:center;border-top:1px solid var(--edge);padding:17px 16px}
  td,tr+tr td,td:first-child,td:last-child{border:0;padding:0;display:block}
- .project strong{max-width:45vw}.project{gap:9px}.project code{font-size:10px}.fob{display:block;width:27px}
+ .project strong,.where{max-width:45vw}.project{gap:9px}.project code{font-size:10px}.fob{display:block;width:27px}
  td:nth-child(2){justify-self:end}td:nth-child(3){grid-row:2;grid-column:1/3;color:var(--muted);font-size:12px}
  td:nth-child(3):before{content:"Memory  ·  ";font-family:system-ui}
  td:nth-child(4){display:flex;align-items:center;gap:3px;flex-wrap:wrap}
@@ -295,12 +298,12 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
 <form id="claude" class="card pad provider" autocomplete="off">
 <div class="flex split"><h3 class="flex"><span class="logo"><svg aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 2v20M2 12h20M5 5l14 14M5 19 19 5M3 8l18 8M8 3l8 18M3 16l18-8M8 21l8-18"/></svg></span>Claude Code</h3><span class="current">Checking…</span></div>
 <label>Claude access method<select name="method" disabled><option value="plan">Claude plan</option><option value="api">Anthropic API key</option><option value="gateway">Own gateway</option></select></label>
-<div class="fields"></div><div class="signin" role="status" tabindex="-1" hidden></div><div class="save"><button type="button" class="solid login" hidden>Sign in with Claude</button><button class="solid submit" disabled>Save Claude access</button></div>
+<div class="fields"></div><div class="signin" role="status" tabindex="-1" hidden></div><p class="problem" role="alert"></p><div class="save"><button type="button" class="solid login" hidden>Sign in with Claude</button><button class="solid submit" disabled>Save Claude access</button></div>
 </form>
 <form id="codex" class="card pad provider" autocomplete="off">
 <div class="flex split"><h3 class="flex"><span class="logo"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="5"/><path d="m6 8 4 4-4 4m6 0h6"/></svg></span>Codex</h3><span class="current">Checking…</span></div>
 <label>Codex access method<select name="method" disabled><option value="plan">ChatGPT plan</option><option value="api">OpenAI API key</option><option value="gateway">Own gateway</option></select></label>
-<div class="fields"></div><div class="signin" role="status" tabindex="-1" hidden></div>
+<div class="fields"></div><div class="signin" role="status" tabindex="-1" hidden></div><p class="problem" role="alert"></p>
 <div class="save"><button type="button" class="solid login" hidden>Sign in with ChatGPT</button><button class="solid submit" disabled>Save Codex access</button></div>
 </form>
 </div>
@@ -318,7 +321,7 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
 <label>Idle minutes<input type="number" name="idle" min="1" max="525600" required></label>
 </div>
 <p class="help">CPU, memory and disk apply to new or fresh containers. At the running limit, starting a session stops the longest-idle one. The idle limit applies at the next cleanup.<span class="t3note" hidden> Restart T3 Code to update its limits.</span></p>
-<div class="save"><button class="solid" disabled>Save limits</button></div>
+<p class="problem" role="alert"></p><div class="save"><button class="solid" disabled>Save limits</button></div>
 </form>
 </section>
 <footer>cathouse &nbsp; ✦ &nbsp; Front desk</footer>
@@ -375,8 +378,13 @@ function notify(text,permanent=false) {
   $('#notice').textContent=text
   if (!permanent) noticeTimer=setTimeout(()=>$('#notice').textContent='',4200)
 }
-function error(message) {
+function error(message,form) {
   notify('')
+  if(form) {
+    form.querySelector('.problem').textContent=message
+    form.querySelector('.problem').scrollIntoView({block:'nearest'})
+    return
+  }
   $('#alert').textContent=message
   $('#alert').scrollIntoView({block:'center'})
 }
@@ -394,6 +402,7 @@ async function task(progress,work,form) {
   if (busy) return
   busy=true
   $('#alert').textContent=''
+  $$('.problem').forEach(el=>el.textContent='')
   notify(progress,true)
   const focus=opener=document.activeElement
   const controls=$$('main button:enabled')
@@ -422,7 +431,7 @@ async function task(progress,work,form) {
         }
       } catch {}
     }
-    error(e.message)
+    error(e.message,form)
   } finally {
     busy=false
     controls.forEach(b=>b.disabled=false)
@@ -466,7 +475,13 @@ async function reload() {
 // Sessions stop by themselves when idle, so keep the page current without getting in the way.
 async function quiet() {
   if(busy || dialog.open || document.hidden || !state) return
-  try {await reload()} catch(e) {if(!$('#alert').textContent) $('#alert').textContent=e.message}
+  const alert=$('#alert')
+  try {
+    await reload()
+    if(alert.dataset.lost) {alert.textContent=''; delete alert.dataset.lost}
+  } catch(e) {
+    if(!alert.textContent || alert.dataset.lost) {alert.textContent=e.message; alert.dataset.lost='1'}
+  }
 }
 setInterval(quiet,15000)
 document.addEventListener('visibilitychange',quiet)
@@ -483,7 +498,10 @@ $('#clean').onclick=()=>confirmAction('Run cleanup?',
   'Idle sessions will stop. Containers for deleted or archived T3 Code chats may be removed, including their packages, databases and files outside the project. Project files and shared agent history stay.',
   'Run cleanup',()=>action({action:'changethesheets'},r=>`Cleanup complete. Sessions stopped or removed: ${r.count}.`))
 
-const made = text => ({stopped}) => text+(stopped?.length?` ${stopped.join(' and ')} stopped to make room.`:'')
+const text = s => {const el=document.createElement('i'); el.textContent=s; return el.innerHTML}
+// The folder name is enough, unless two sessions share it.
+const label = r => state.sessions.filter(s=>s.project===r.project).length>1 ? `${r.project} (${r.path}, ${r.name})` : r.project
+const made = message => ({stopped}) => message+(stopped?.length?` ${state.sessions.filter(r=>stopped.includes(r.name)).map(label).join(' and ')} stopped to make room.`:'')
 function fob(n) {
   return `<svg class="fob" viewBox="0 0 34 48" aria-hidden="true">
     <path d="M17 2Q24 2 32 18v12Q24 46 17 46T2 30V18Q10 2 17 2Z" fill="var(--tag)" stroke="currentColor"/>
@@ -506,32 +524,34 @@ function renderSessions(rooms,t3) {
     <p>${t3?'Start a chat in T3 Code and it appears here. Or open':'Open'} a terminal and run this, with your own project folder:</p><code>cathouse hookup ~/my-project claude</code>`
   $('tbody').replaceChildren(...rooms.map((r,index)=>{
     const row=document.createElement('tr'), on=r.state==='running'
-    const cmd=on?'pullout':'turnon', label=on?'Stop':'Start'
-    row.innerHTML=`<td><div class="project">${fob(index+1)}<div><strong></strong><code></code></div></div></td>
+    const cmd=on?'pullout':'turnon', verb=on?'Stop':'Start'
+    row.innerHTML=`<td><div class="project">${fob(index+1)}<div><strong></strong><span class="where"></span><code></code></div></div></td>
       <td><span class="pill${on?' good':''}"></span></td><td></td>
       <td><button role="switch" class="switch" aria-checked="${r.keep}"><span></span></button></td>
-      <td><div class="flex"><button class="two action">${icon(on?'stop':'start')}<span>${label}<span class="cmd">${cmd}</span></span></button>
+      <td><div class="flex"><button class="two action">${icon(on?'stop':'start')}<span>${verb}<span class="cmd">${cmd}</span></span></button>
       <button class="icon more" title="Fresh container or remove">${icon('dots')}</button></div></td>`
     row.querySelector('strong').textContent=r.project
+    row.querySelector('.where').textContent=r.where
+    row.querySelector('.where').title=r.path
     row.querySelector('code').textContent=r.name
     row.querySelector('.pill').textContent=r.state[0].toUpperCase()+r.state.slice(1)
     row.cells[2].textContent=r.memory||'—'
     function control(cls,title,click) {
       const btn=row.querySelector('.'+cls)
-      btn.setAttribute('aria-label',title+' for '+r.project)
+      btn.setAttribute('aria-label',title+' for '+label(r))
       btn.id=cls+r.name
       btn.onclick=click
     }
     control('switch','Keep on when idle',()=>action({action:'allnighter',name:r.name,id:r.id,keep:!r.keep},
       r.keep?'Idle cleanup enabled.':'This session will stay on when idle.'))
-    control('action',label,()=>action({action:cmd,name:r.name,id:r.id},made(on?'Session stopped.':'Session started.')))
+    control('action',verb,()=>action({action:cmd,name:r.name,id:r.id},made(on?'Session stopped.':'Session started.')))
     control('more','More actions',()=>{
       modal(r.project,`<button id="fresh" class="two">${icon('refresh')}<span>Fresh container<span class="cmd">roundtwo</span></span></button>
         <button id="remove" class="two warn">${icon('trash')}<span>Remove session<span class="cmd">kickout</span></span></button>`)
       for(const fresh of [true,false]) {
         const verb=fresh?'Get a fresh container':'Remove session'
         $(fresh?'#fresh':'#remove').onclick=()=>confirmAction(verb+' for '+r.project+'?',
-          (fresh?'The current container is deleted once a new one is running.':'This deletes the session’s container.')+
+          `<span class="which"><b>${text(r.path)}</b><code>${r.name}</code></span>`+(fresh?'The current container is deleted once a new one is running.':'This deletes the session’s container.')+
           ' Running processes stop. Installed packages, databases and files outside the project are lost. Project files and shared agent history stay.',
           verb,()=>action({action:fresh?'roundtwo':'kickout',name:r.name,id:r.id},made(fresh?'Fresh container started.':'Session removed.')))
       }
@@ -611,16 +631,16 @@ function showFields(form,info,keep=false) {
     const pasting=token?.open
     submit.hidden=plan&&!pasting&&(!info.login||using&&!info.token)
     submit.textContent=plan?(pasting?'Save setup token':'Use saved sign-in'):`Save ${codex?'Codex':'Claude'} access`
-    if(token) form.elements.key.required=!!pasting
+    if(token) {form.elements.key.required=!!pasting; form.elements.key.disabled=!pasting}
   }
   if(token) token.ontoggle=label
   label()
   for(const name of ['url','key']) if(typed[name] && form.elements[name]) form.elements[name].value=typed[name]
 }
+const resume=[]
 const applied = () => state.t3?' Restart T3 Code to apply it to chats.':''
 for(const form of $$('.provider')) {
-  form.oninput=()=>form.dataset.dirty='1'
-  form.elements.method.onchange=()=>showFields(form,state.models[form.id])
+  form.oninput=()=>{form.dataset.dirty='1'; form.querySelector('.problem').textContent=''}
   form.onsubmit=e=>{
     e.preventDefault()
     const data=Object.fromEntries(new FormData(form))
@@ -628,7 +648,13 @@ for(const form of $$('.provider')) {
     action({...data,action:'model',provider:form.id,rev:form.dataset.rev},()=>'Access method saved.'+applied(),()=>{
       delete form.dataset.dirty
       delete form.dataset.shown
+      active=false
+      shown('')
     },form)
+  }
+  form.elements.method.onchange=()=>{
+    showFields(form,state.models[form.id])
+    if(!login.disabled) {active=false; shown('')}   // an old result doesn't belong to another method
   }
   const box=form.querySelector('.signin'), login=form.querySelector('.login'), claude=form.id==='claude'
   let timer, active=false
@@ -643,6 +669,11 @@ for(const form of $$('.provider')) {
   function show({state:stage,link,code,error:why,inUse}) {
     clearTimeout(timer)
     login.disabled=['waiting','ready','checking'].includes(stage)
+    if(login.disabled && !active && form.elements.method.value!=='plan') {   // a reload during a sign-in
+      form.elements.method.value='plan'
+      form.dataset.dirty='1'
+      showFields(form,state.models[form.id])
+    }
     active=active||login.disabled
     form.classList.toggle('signing',login.disabled)
     const cancel='<div><button type="button" class="cancel">Cancel</button></div>'
@@ -662,15 +693,15 @@ for(const form of $$('.provider')) {
       if(!claude) {box.querySelector('.code').textContent=code; return}
       const paste=box.querySelector('.paste')
       const send=()=>{
-        $('#alert').textContent=''
-        step('code',{code:paste.value}).then(show,e=>{error(e.message); paste.focus()})
+        form.querySelector('.problem').textContent=''
+        step('code',{code:paste.value}).then(show,e=>{error(e.message,form); paste.focus()})
       }
       box.querySelector('.send').onclick=send
       paste.oninput=e=>e.stopPropagation()
       paste.onkeydown=e=>{if(e.key==='Enter') {e.preventDefault(); send()}}
     })
     const stop=box.querySelector('.cancel')
-    if(stop) stop.onclick=()=>step('cancel').then(show,e=>error(e.message))
+    if(stop) stop.onclick=()=>step('cancel').then(show,e=>error(e.message,form))
     if(login.disabled) timer=setTimeout(watch,1500)
   }
   const watch=()=>api('login/'+form.id).then(show,()=>{timer=setTimeout(watch,3000)})
@@ -678,7 +709,7 @@ for(const form of $$('.provider')) {
     active=true
     task('Starting sign-in…',async()=>{show(await step('start',{rev:form.dataset.rev})); return ''},form)
   }
-  watch()   // picks up a sign-in that was started before a reload
+  resume.push(watch)   // picks up a sign-in that was started before a reload
 }
 const limits=$('#limitForm')
 limits.oninput=()=>limits.dataset.dirty='1'
@@ -688,7 +719,7 @@ limits.onsubmit=e=>{
   for(const [k,v] of new FormData(limits)) data[k]=Number(v)
   action(data,'Limits saved.',()=>delete limits.dataset.dirty,limits)
 }
-task('',reload)
+task('',reload).then(()=>state&&resume.forEach(watch=>watch()))
 </script>
 </body>
 </html>
