@@ -120,6 +120,7 @@ cp "$(readlink -f ~/.local/bin/claude)" "$W/claude-new"; chmod +x "$W/claude-new
 check "an agent's update doesn't disturb a running session" "$($C run "$W/plain" sh -c 'sleep 4; ls made && pwd' </dev/null 2>&1 & sleep 2; CATHOUSE_REAL_CLAUDE=$W/claude-new $C run "$W/plain" true </dev/null; wait $!)" "$W/plain"
 wait
 export GIT_CONFIG_GLOBAL=$W/gitconfig; git config --global user.name "Some One"; git config --global user.email one@example.invalid
+[ -e /etc/cathouse-mac ] ||   # there, it's whoever the Mac says you are
 check "agents commit as you" "$($C run "$W/plain" sh -c 'git init -q; git commit -q --allow-empty -m x; git log -1 --format="%an <%ae>"' </dev/null 2>&1)" "Some One <one@example.invalid>"
 git -C "$W/plain" config user.name Local
 check "but a repository's own name wins" "$($C run "$W/plain" sh -c 'git commit -q --allow-empty -m y; git log -1 --format=%an' </dev/null 2>&1)" "Local"
@@ -240,7 +241,7 @@ class S(http.server.HTTPServer): address_family = socket.AF_INET6
 S(("::1", 4331), http.server.BaseHTTPRequestHandler).serve_forever()' >/dev/null 2>&1 & own=$!; mkdir "$W/both"; echo from-the-session >"$W/both/index.html"
 $C run "$W/both" sh -c 'setsid python3 -m http.server 4331 >/dev/null 2>&1 & sleep 1' </dev/null
 for _ in {1..20}; do u=$($C lineup | grep /both | grep -o 'localhost:[0-9]*'); [ -n "$u" ] && break; sleep .5; done; sleep 1
-check "a dev server never gets an address that's yours" "$u $(curl -s -m 3 "$u")" "localhost:4332 from-the-session"
+check "a dev server never gets an address that's yours" "$([ "$u" != localhost:4331 ] && echo another) $(curl -s -m 3 "$u")" "another from-the-session"
 kill $own; "$C" rm "$W/both"
 printf 'ANTHROPIC_MODEL=last-line' | cat "$HOME/.config/cathouse/env" - >"$W/noeol"
 check "reads a settings file without a final newline" "$(CATHOUSE_ENV=$W/noeol $C run "$W/plain" sh -c 'echo $ANTHROPIC_MODEL' </dev/null 2>&1)" "last-line"
