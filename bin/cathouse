@@ -73,7 +73,7 @@ mounts_for() { # cwd -> lines of: device, source, path in container, read-only
 }
 
 sync_mounts() { # container cwd; re-attaches folders if any moved, or was deleted and recreated
-  local n=$1 list want dev src path ro
+  local n=$1 list want dev src path ro shift
   list=$(mounts_for "$2") || return 1
   list+=$'\n'"env"$'\t'"$RUN/$n"$'\t'"/var/lib/cathouse"$'\t'"false"
   want=$(while IFS=$'\t' read -r dev src path ro; do echo "$dev $src $path $(stat -Lc %d:%i "$src")" || exit 1; done <<<"$list" | sha256sum | cut -c1-16) || return 1
@@ -82,7 +82,9 @@ sync_mounts() { # container cwd; re-attaches folders if any moved, or was delete
     case $dev in trees|work|git*|claude|attach|cli|codex*|env) q config device remove "$n" "$dev" || return 1 ;; esac
   done
   while IFS=$'\t' read -r dev src path ro; do
-    q config device add "$n" "$dev" disk source="$src" path="$path" readonly="$ro" shift=true || return 1
+    # Folders shared from a Mac already belong to whoever opens them, and can't be shifted.
+    [[ $(stat -f -c %T "$src") == fuse* ]] && shift=false || shift=true
+    q config device add "$n" "$dev" disk source="$src" path="$path" readonly="$ro" shift="$shift" || return 1
   done <<<"$list"
   q config set "$n" user.cathouse.mounts="$want" user.cathouse.cwd="$2"
 }

@@ -1,0 +1,12 @@
+#!/bin/sh
+# The cathouse command on a Mac. Passes everything to the Linux side, which runs in a Docker container called cathouse.
+PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.docker/bin"
+docker info >/dev/null 2>&1 || { echo "cathouse: Docker isn't running. Start it and try again." >&2; exit 1; }
+if [ "$(docker inspect -f '{{.State.Running}}' cathouse 2>/dev/null)" != true ]; then
+  docker start cathouse >/dev/null || { echo "cathouse: not set up yet. Run the installer." >&2; exit 1; }
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do docker exec cathouse incus list >/dev/null 2>&1 && break; sleep 1; done
+fi
+case $PWD/ in "$HOME"/*) dir=$PWD ;; *) dir=$HOME ;; esac
+[ -t 0 ] && [ -t 1 ] && tty=-it || tty=-i
+exec docker exec $tty -u "$(id -un)" -w "$dir" -e TERM="${TERM:-xterm-256color}" -e COLORTERM -e LANG=C.UTF-8 \
+  -e XDG_RUNTIME_DIR="/run/user/$(id -u)" -e HOME="/home/$(id -un)" cathouse "/home/$(id -un)/.local/bin/cathouse" "$@"
