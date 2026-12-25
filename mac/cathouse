@@ -1,6 +1,6 @@
 #!/bin/sh
 # The cathouse command on a Mac. Passes everything to the Linux side, which runs in a Docker container called cathouse.
-PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.docker/bin"
+PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.docker/bin"; export DOCKER_CLI_HINTS=false
 state=$(docker inspect -f '{{.State.Running}}' cathouse 2>/dev/null) || {
   docker info >/dev/null 2>&1 && echo "cathouse: not set up yet. Run the installer." >&2 || echo "cathouse: Docker isn't running. Start it and try again." >&2
   exit 1
@@ -10,12 +10,27 @@ user=$(id -un); run=/run/user/$(id -u); job=$run/mac-$$
 case $PWD/ in "$HOME"/*) dir=$PWD ;; *) dir=$HOME ;; esac
 [ -t 0 ] && [ -t 1 ] && tty=-it || tty=-i
 
+inside() { # docker-options... -- arguments; waits if the Linux side is still starting
+  opts=; while [ "$1" != -- ]; do opts="$opts $1"; shift; done; shift
+  docker exec $opts -u "$user" -w "$dir" -e TERM="${TERM:-xterm-256color}" -e COLORTERM -e LANG=C.UTF-8 \
+    -e XDG_RUNTIME_DIR="$run" -e HOME="/home/$user" -e USER="$user" cathouse sh -c '
+      systemctl is-system-running --wait >/dev/null 2>&1
+      n=0; until [ -w "$XDG_RUNTIME_DIR" ] && incus query /1.0 </dev/null >/dev/null 2>&1; do
+        n=$((n + 1)); [ $n -lt 60 ] || { echo "cathouse: the Linux side did not start. See: docker logs cathouse" >&2; exit 1; }; sleep 0.5
+      done
+      job=$1; shift; echo $$ >"$job"; exec "$HOME/.local/bin/cathouse" "$@"' sh "$job" "$@"
+}
+
+case ${1:-} in ui|frontdesk)
+  reply=$(inside -- ui) || exit 1
+  printf '%s\n' "$reply"
+  tmp=$(mktemp -d) || exit 0   # keeps the private link out of the browser's command line
+  trap 'rm -f "$tmp/open.html"; rmdir "$tmp"' EXIT
+  (umask 077; printf '<meta http-equiv="refresh" content="0;url=%s">' "${reply##* }" >"$tmp/open.html")
+  [ -n "${SSH_CONNECTION:-}" ] || { open "$tmp/open.html" && sleep 3; }
+  exit 0 ;;
+esac
+
 # If this terminal closes, stop the command inside too. Docker would leave it running.
 trap 'docker exec cathouse sh -c "kill \$(cat $job)" >/dev/null 2>&1; exit 129' HUP TERM
-docker exec $tty -u "$user" -w "$dir" -e TERM="${TERM:-xterm-256color}" -e COLORTERM -e LANG=C.UTF-8 \
-  -e XDG_RUNTIME_DIR="$run" -e HOME="/home/$user" -e USER="$user" cathouse sh -c '
-    systemctl is-system-running --wait >/dev/null 2>&1   # returns at once unless it is still starting
-    n=0; until [ -w "$XDG_RUNTIME_DIR" ] && incus query /1.0 </dev/null >/dev/null 2>&1; do   # still starting
-      n=$((n + 1)); [ $n -lt 60 ] || { echo "cathouse: the Linux side did not start. See: docker logs cathouse" >&2; exit 1; }; sleep 0.5
-    done
-    job=$1; shift; echo $$ >"$job"; exec "$HOME/.local/bin/cathouse" "$@"' sh "$job" "$@"
+inside $tty -- "$@"

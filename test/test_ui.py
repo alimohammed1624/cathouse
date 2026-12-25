@@ -1,0 +1,176 @@
+"""Run with python3 -I test/test_ui.py. No live services, credentials or browser needed."""
+import json
+import os
+import stat
+import subprocess
+import tempfile
+import time
+import unittest
+from http.client import HTTPConnection
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+OLD = "private-old-9wnay3ae7"
+NEW = "private-new-4ysnc9fm6"
+OTHER = "private-other-6ejaf8cg2"
+PRESERVE = "# Heading\nUNKNOWN=keep=me\n\n# ANTHROPIC_API_KEY=example\n"
+
+
+class FrontDesk(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.env = self.folder / "settings"
+        self.env.write_text(PRESERVE + f"ANTHROPIC_API_KEY={OLD}\nANTHROPIC_API_KEY={OTHER}\n"
+                            f"CATHOUSE_CODEX_KEY={OLD}\nCATHOUSE_CODEX_URL=https://example.test/v1")
+        self.login = self.folder / "settings.ui-login"
+        self.vars = dict(HOME=temp.name, XDG_RUNTIME_DIR=temp.name, CATHOUSE_ENV=str(self.env), CATHOUSE_UI_PORT="0",
+                         CATHOUSE_T3_HOME=temp.name, CATHOUSE_T3=str(self.folder / "t3"),
+                         PATH=temp.name + ":/usr/bin:/bin")
+        # Record arguments. Send fake credentials to stderr on every invocation.
+        for command in ("incus", "systemctl", "t3"):
+            script = self.folder / command
+            script.write_text(f"""#!/bin/sh
+echo "$@" >> "$HOME/calls"
+echo '{OLD}' >&2
+case "$1" in
+  list) echo 'cathouse-123456789abc,STOPPED,,/project,false' ;;
+  --user) echo active ;;
+  pair) echo 'http://localhost:3780/pair#example' ;;
+  *) exit 1 ;;
+esac
+""")
+            script.chmod(0o700)
+        self.proc = subprocess.Popen([ROOT / "bin/cathouse-ui"], env=self.vars,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(self.stop)
+        for _ in range(150):
+            if self.login.exists():
+                break
+            time.sleep(.02)
+        link = urlsplit(self.login.read_text().strip())
+        self.host = link.netloc
+        self.token = link.fragment
+        self.cookie = ""
+        data, headers = self.request("/login", {"token": self.token})
+        self.cookie = headers["Set-Cookie"].split(";")[0]
+        self.route = json.loads(data)["path"]
+
+    def no_keys(self, text):
+        for key in (OLD, NEW, OTHER):
+            for piece in (key[:10], key[-9:]):
+                self.assertNotIn(piece, text)
+
+    def stop(self):
+        self.proc.terminate()
+        log, _ = self.proc.communicate(timeout=5)
+        self.no_keys(log.decode())
+        self.assertNotIn(self.token, log.decode())
+        if (self.folder / "calls").exists():
+            self.no_keys((self.folder / "calls").read_text())
+
+    def request(self, path, data=None, expected=200, **extra):
+        conn = HTTPConnection(self.host, timeout=5)
+        headers = {"Cookie": self.cookie}
+        if data is not None:
+            headers.update({"Content-Type": "application/json", "Origin": "http://" + self.host})
+        headers.update(extra)
+        try:
+            conn.request("GET" if data is None else "POST", path,
+                         None if data is None else json.dumps(data), headers)
+            response = conn.getresponse()
+            body = response.read().decode()
+            self.no_keys(body + str(response.headers))
+            self.assertNotIn(self.token, body + str(response.headers))
+            self.assertEqual(response.status, expected, body)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            return body, response.headers
+        finally:
+            conn.close()
+
+    def send(self, expected=200, **data):
+        return json.loads(self.request(self.route + "action", data, expected)[0])
+
+    def status(self):
+        return json.loads(self.request(self.route + "status")[0])
+
+    def test_auth(self):
+        self.assertEqual(stat.S_IMODE(self.login.stat().st_mode), 0o600)
+        self.assertGreaterEqual(len(self.token), 40)
+        for alias in ("ui", "frontdesk"):
+            output = subprocess.check_output([ROOT / "bin/cathouse", alias], env=self.vars, text=True)
+            self.assertIn(self.login.read_text().strip(), output)
+            self.no_keys(output)
+        _, h = self.request("/login", {"token": self.token})
+        self.assertIn("HttpOnly", h["Set-Cookie"])
+        self.assertIn("SameSite=Strict", h["Set-Cookie"])
+        self.assertIn("Path=" + self.route, h["Set-Cookie"])
+        self.request("/login", {"token": OLD}, 403)
+        self.request("/login", {"token": self.token}, 403, Origin="null")
+        self.request("/login", expected=403, Host="attacker.test")
+        for endpoint in ("", "status", "device", "action"):
+            self.request(self.route + endpoint, expected=401, Cookie="")
+            self.request(self.route + endpoint, expected=403, Origin="https://attacker.test")
+            self.request(self.route + endpoint, expected=403, Host="localhost:9999")
+        action = self.route + "action"
+        self.request(action, {}, 401, Cookie="desk=bad")
+        self.request(action, {}, 403, Origin="")
+        self.request(action, {}, 403, Origin="https://attacker.test")
+        self.request(action, {}, 400, **{"Content-Type": "text/plain"})
+        html, headers = self.request(self.route)
+        csp = headers["Content-Security-Policy"]
+        self.assertIn("default-src 'none'", csp)
+        self.assertIn("frame-ancestors 'none'", csp)
+        self.assertNotIn("unsafe-", csp)
+        self.assertIn('nonce="' + csp.split("script-src 'nonce-")[1].split("'")[0] + '"', html)
+        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+
+    def test_models_and_atomic_file(self):
+        self.assertEqual(self.status()["models"]["claude"], {"method": "api", "set": True})
+        with self.env.open() as before:
+            self.send(action="model", provider="claude", method="plan", key=NEW)
+            self.assertIn(OLD, before.read())
+        self.assertEqual(stat.S_IMODE(self.env.stat().st_mode), 0o600)
+        self.assertEqual(self.env.read_text(), PRESERVE + f"CATHOUSE_CODEX_KEY={OLD}\n"
+                         f"CATHOUSE_CODEX_URL=https://example.test/v1\nCLAUDE_CODE_OAUTH_TOKEN={NEW}\n")
+        for provider in ("codex", "claude"):
+            for method in ("gateway", "api", "plan"):
+                self.send(action="model", provider=provider, method=method,
+                          url="https://gateway.example/v1", key=NEW)
+                models = self.status()["models"]
+                self.assertEqual(models[provider], {"method": method, "set": not
+                                 (provider == "codex" and method == "plan")})
+        self.assertEqual(self.env.read_text(), PRESERVE + f"CLAUDE_CODE_OAUTH_TOKEN={NEW}\n")
+        self.send(action="limits", cpu=3, memory=4, disk=12, running=2, idle=45)
+        self.assertIn("CATHOUSE_IDLE=2700\n", self.env.read_text())
+        self.assertIn("CATHOUSE_DISK=12GiB\n", self.env.read_text())
+        self.assertEqual(self.status()["limits"]["memory"], 4)
+
+    def test_validation(self):
+        original = self.env.read_bytes()
+        for bad in ("", "a\nPATH=/bad", "a\rfoo", "a\0b", "a\\", "a b", [], None):
+            self.send(400, action="model", provider="claude", method="api", key=bad)
+        for url in ("file:///etc", "https://foo@bar", "http://example\nPATH=x", "https://e/?x=y"):
+            self.send(400, action="model", provider="codex", method="gateway", key=NEW, url=url)
+        for invalid in (0, -1, 1.5, True, "10", 999999999):
+            self.send(400, action="limits", cpu=invalid, memory=4, disk=10, running=2, idle=3)
+        for name in ("cathouse-base", "cathouse-123456789abc\n", "bad;exit", "-f", [], None):
+            self.send(400, action="kickout", name=name)
+        self.send(400, action="exec", name="cathouse-123456789abc")
+        self.assertFalse((self.folder / "calls").exists())
+        self.assertEqual(self.env.read_bytes(), original)
+
+    def test_safe_output(self):
+        self.assertEqual(self.send(action="pair")["link"], "http://localhost:3780/pair#example")
+        (self.folder / "t3").unlink()
+        self.assertIsNone(self.status()["t3"])
+        self.send(400, action="pair")
+        (self.folder / "incus").write_text(f"#!/bin/sh\necho {NEW}; echo {OLD} >&2; exit 1\n")
+        self.assertIsNone(self.status()["sessions"])
+        self.send(400, action="pullout", name="cathouse-123456789abc")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -8,16 +8,19 @@
 #   stop,    pullout <session>             stop it
 #   fresh,   roundtwo <session>            same session, fresh container
 #   rm,      kickout <session>             remove it; its project files and agent history stay
+#   ui,      frontdesk                     open the web controls
 #   clean,   changethesheets               stop idle containers, and remove those of archived or deleted T3 Code chats
 #   name <session>                         print the container name
 #   exec <session> <folder> <command...>   run a command inside it, with this environment's agent settings
 # <session> is a container name from `cathouse ls`, a T3 Code thread ID, or any name you choose.
 set -euo pipefail
+case ${1:-} in ui|frontdesk) exec "$(dirname "$(readlink -f "$0")")/cathouse-ui" open ;; esac
 # Settings from the env file. CATHOUSE_* can be overridden by the environment; model settings can't, as they must suit containers.
-if [ -r "$HOME/.config/cathouse/env" ]; then
+ENVFILE=${CATHOUSE_ENV:-$HOME/.config/cathouse/env}
+if [ -r "$ENVFILE" ]; then
   while IFS= read -r kv; do
     case $kv in \#*|"") ;; CATHOUSE_*=*) k=${kv%%=*}; [ -n "${!k:-}" ] || export "$kv" ;; *=*) export "$kv" ;; esac
-  done <"$HOME/.config/cathouse/env"
+  done <"$ENVFILE"
 fi
 T3_PORT=${CATHOUSE_T3_PORT:-3780}
 T3_HOME=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}
@@ -39,10 +42,11 @@ name_of() { [[ $1 =~ ^cathouse-[0-9a-f]{12}$ ]] && printf %s "$1" || printf 'cat
 q() { incus "$@" </dev/null >/dev/null; }
 status_of() { incus list "^$1\$" -c s -f csv </dev/null; }
 
-mounts_for() { # cwd -> lines of: device, source, path in container, read-only
+mounts_for() { # cwd container -> lines of: device, source, path in container, read-only
   local cwd=$1 root f g seen=() s i=0 cfg=${CLAUDE_CONFIG_DIR:-$T3_HOME/claude}
   root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || root=$cwd
-  if [ -d "$root/.git" ] && [ "${CATHOUSE_ALLOW_SHARED:-0}" != 1 ]; then
+  # A folder session created by hookup may be reopened by name, including from the UI.
+  if [ -d "$root/.git" ] && [ "${CATHOUSE_ALLOW_SHARED:-0}" != 1 ] && [ "$(thread_of "$2")" != "folder:$cwd" ]; then
     die "this session uses the project's own checkout, which others would share. Start it in a new worktree."; return 1
   fi
   # Other worktrees must stay visible, or `git worktree prune` in one chat unregisters all the others.
@@ -74,7 +78,7 @@ mounts_for() { # cwd -> lines of: device, source, path in container, read-only
 
 sync_mounts() { # container cwd; re-attaches folders if any moved, or was deleted and recreated
   local n=$1 list want dev src path ro shift
-  list=$(mounts_for "$2") || return 1
+  list=$(mounts_for "$2" "$n") || return 1
   list+=$'\n'"env"$'\t'"$RUN/$n"$'\t'"/var/lib/cathouse"$'\t'"false"
   want=$(while IFS=$'\t' read -r dev src path ro; do echo "$dev $src $path $(stat -Lc %d:%i "$src")" || exit 1; done <<<"$list" | sha256sum | cut -c1-16) || return 1
   [ "$(incus config get "$n" user.cathouse.mounts </dev/null)" != "$want" ] || return 0

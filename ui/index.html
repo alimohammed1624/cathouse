@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Front desk · cathouse</title>
+<link rel="icon" href="data:,">
+<style nonce="NONCE">
+:root {
+  color-scheme:light;
+  --paper:#f8f4eb; --card:#fffdf8; --ink:#37212b; --muted:#776366; --edge:#e4d9ca;
+  --accent:#922f45; --wash:#f6eae6; --green:#27644f; --mint:#e5f1e6;
+  --gold:#eeb45e; --brass:#926025; --tag:#f9e4b6; --shadow:#522e2610; --night:#432735;
+  --serif:Georgia,"Liberation Serif",serif; --mono:ui-monospace,"Liberation Mono",monospace;
+}
+:root[data-theme=dark] {
+  color-scheme:dark;
+  --paper:#211b20; --card:#2e252b; --ink:#fff2dc; --muted:#ccb7b4; --edge:#504049;
+  --accent:#ffacaa; --wash:#472f38; --green:#98dbb3; --mint:#243e37;
+  --brass:#f2c47d; --tag:#543c26; --shadow:#0002; --night:#f8dab2;
+}
+*{box-sizing:border-box}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+[hidden]{display:none!important}
+a,button,input,select{color:inherit;font:inherit}
+button,a{touch-action:manipulation}
+a{color:var(--accent);text-underline-offset:4px}
+button,input,select{border-radius:9px;border:1px solid var(--edge);background:var(--card);min-height:41px;padding:8px 13px;min-width:0}
+button{display:inline-flex;justify-content:center;align-items:center;gap:7px;font-size:14px;font-weight:600;cursor:pointer}
+button:hover:not(:disabled),nav a:hover,.icon:hover{background:var(--wash);color:var(--accent)}
+button:disabled{opacity:.6;cursor:wait}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+button.solid{color:var(--card);background:var(--accent);border-color:transparent}
+button.solid:hover:not(:disabled){background:var(--ink);color:var(--card)}
+.icon{width:40px;padding:0}
+svg{vertical-align:middle;flex:none}
+.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+header{border-bottom:1px solid var(--edge);background:var(--card)}
+.wrap{width:min(1140px,92%);margin:auto}
+.bar,.flex,.brand,nav,.badges{display:flex;align-items:center;gap:12px}
+.split{justify-content:space-between}
+.bar{min-height:74px;gap:32px}
+.brand{font:italic bold 36px/1 var(--serif);letter-spacing:-1.6px;gap:9px;text-decoration:none;color:var(--ink)}
+.brand svg{width:40px;color:var(--accent)}
+nav{gap:6px;margin-left:auto}
+nav a{font-size:14px;color:var(--muted);text-decoration:none;font-weight:600;padding:9px 12px;border-radius:8px}
+.hero{position:relative;display:flex;align-items:center;min-height:202px;padding:32px 0}
+h1,h2,h3,p{margin:0}
+h1,h2{font:normal 32px/1.12 var(--serif);letter-spacing:-.8px}
+h1{font-size:clamp(52px,5.2vw,76px);letter-spacing:-2.6px}
+.hero p{font:italic 21px/1.4 var(--serif);color:var(--muted);margin-top:9px}
+.art{position:absolute;right:2%;width:45%;max-height:190px;color:var(--night)}
+.grid{display:grid;grid-template-columns:minmax(0,2.22fr) minmax(305px,1fr);gap:22px;align-items:start}
+.card{background:var(--card);border:1px solid var(--edge);border-radius:18px;box-shadow:0 3px 6px var(--shadow);min-width:0}
+.pad,.head{padding:24px 26px}
+.head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px}
+.head .flex{gap:9px}
+.sub,p.help,.cmd,small,footer{color:var(--muted);font-size:14px}
+.sub{margin-top:5px}
+.cmd,code{font:12px/1.35 var(--mono);letter-spacing:0}
+.cmd{display:block;font-size:11px;font-weight:400}
+.label{display:inline-block;font:12px/1.6 var(--mono);background:var(--wash);color:var(--accent);padding:1px 7px;border-radius:5px}
+button .cmd{font-size:10px}
+.two{line-height:1.4;padding:6px 12px;min-height:49px}
+.two span{text-align:left}
+.head .icon{height:49px}
+table{width:100%;text-align:left;border-collapse:collapse}
+th{color:var(--muted);font-size:12px;font-weight:600;padding:10px 7px;background:color-mix(in srgb,var(--paper) 65%,var(--card));border-block:1px solid var(--edge)}
+td{padding:21px 7px;vertical-align:middle;white-space:nowrap;font-size:14px}
+tr+tr td{border-top:1px solid var(--edge)}
+td:first-child,th:first-child{padding-left:26px}
+td:last-child,th:last-child{padding-right:26px;text-align:right}
+td:last-child .flex{justify-content:flex-end;gap:7px}
+td:nth-child(4),th:nth-child(4){text-align:center}
+td:nth-child(3){font:13px var(--mono)}
+.project{display:flex;align-items:center;gap:12px}
+.project strong{display:block;font-size:16px;max-width:clamp(120px,14vw,205px);white-space:normal;overflow-wrap:anywhere}
+.project code{font-size:11px;color:var(--muted)}
+.fob{width:32px;height:46px;color:var(--brass)}
+.pill{display:inline-flex;align-items:center;gap:6px;color:var(--muted);background:var(--paper);font-size:12px;font-weight:600;border-radius:30px;padding:4px 10px}
+.pill:before,.dot{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor}
+.good{color:var(--green);background:var(--mint)}
+.warn,.error{color:var(--accent)}
+.switch{padding:5px;border:none;background:none;min-width:45px}
+.switch span{width:36px;display:flex;background:var(--muted);border-radius:30px;padding:3px}
+.switch span:before{content:"";width:14px;height:14px;border-radius:50%;background:var(--card)}
+.switch[aria-checked=true] span{justify-content:flex-end;background:var(--green)}
+.action{min-width:85px;justify-content:flex-start}
+.action .i{width:16px}
+.tools{border-top:1px solid var(--edge);padding:14px 26px;font-size:13px;color:var(--muted)}
+.tools .i{color:var(--brass)}
+#empty{padding:32px 26px;text-align:center;border-top:1px solid var(--edge)}
+#empty h3{margin:8px 0;font-size:17px}
+#empty .i{width:34px;height:34px;color:var(--accent)}
+#empty code{display:inline-block;margin-top:16px}
+aside .i,h3 .i{color:var(--accent);width:21px;height:21px}
+aside h2{font-size:27px}
+.metric{display:flex;justify-content:space-between;align-items:center;margin-top:17px;gap:8px;font-size:14px}
+.metric .flex{gap:8px}
+.metric .i{width:17px;color:var(--muted)}
+.metric b{font-size:13px;font-weight:600}
+.online{color:var(--green)}
+.dot{margin-right:6px}
+.sep{border-top:1px solid var(--edge);padding-top:17px}
+progress{display:block;width:100%;height:8px;border:0;border-radius:10px;overflow:hidden;margin-top:11px;background:var(--edge);accent-color:var(--brass)}
+progress::-webkit-progress-bar{background:var(--edge)}
+progress::-webkit-progress-value{background:var(--brass);border-radius:10px}
+aside p{margin-top:10px}
+#t3{margin-top:21px;padding-top:20px;border-top:1px solid var(--edge)}
+#t3 button{margin-top:14px}
+#t3 .flex{gap:8px}
+#pair{flex:1}
+section.wide{margin-top:34px}
+.wide>.flex{margin-bottom:17px;flex-wrap:wrap;gap:8px}
+h3{font-size:18px;letter-spacing:-.35px}
+.providers{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+.provider{display:flex;flex-direction:column;gap:17px}
+.provider h3{gap:10px}
+.provider p{font-size:14px}
+.logo{width:36px;height:36px;display:grid;place-items:center;background:var(--wash);color:var(--accent);border-radius:11px}
+.logo svg{width:24px;height:24px}
+#codex .logo{background:var(--mint);color:var(--green)}
+label{display:block;font-size:14px;font-weight:600}
+label input,label select,dialog input{display:block;font-weight:400;width:100%;margin-top:6px;min-height:45px;font-size:16px}
+select{cursor:pointer}
+.provider .fields{display:grid;gap:14px}
+.save{margin-top:auto;display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+#device{padding:14px;background:var(--paper);border-radius:10px}
+#device code{font-size:18px}
+.limits{display:grid;grid-template-columns:repeat(5,1fr);gap:15px;margin-bottom:18px}
+#limits .save{margin-top:18px}
+footer{padding:32px 0 45px;text-align:center;font:italic 16px var(--serif)}
+dialog{color:var(--ink);background:var(--card);width:min(430px,92vw);padding:24px;border:1px solid var(--edge);border-radius:18px}
+dialog::backdrop{background:#150b1599}
+dialog h2{font-size:27px;overflow-wrap:anywhere}
+dialog p{margin:16px 0}
+dialog .save{margin-top:20px;justify-content:flex-end}
+dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-top:14px;padding:12px}
+#notice:not(:empty){position:fixed;z-index:3;bottom:20px;left:50%;transform:translateX(-50%);width:max-content;max-width:90%;background:var(--ink);color:var(--card);padding:13px 22px;border-radius:12px;box-shadow:0 4px 16px #0003}
+#alert:not(:empty){margin-bottom:18px;padding:14px 18px;background:var(--wash);border:1px solid var(--accent);border-radius:12px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.skip:focus{position:fixed;inset:10px auto auto 10px;padding:12px;background:var(--card);z-index:1;clip-path:none;width:auto;height:auto}
+@media(max-width:1160px){
+ .wrap{width:94%}.grid,.providers{gap:15px}.pad,.head{padding:20px}
+ td:first-child,th:first-child{padding-left:18px}td:last-child,th:last-child{padding-right:18px}
+ .fob{display:none}.tools{padding-inline:18px}.bar{gap:14px}
+}
+@media(max-width:1020px){
+ .grid{grid-template-columns:1fr}.fob{display:block}.project strong{max-width:22vw}
+ #health:has(#t3:not([hidden])){display:grid;grid-template-columns:1fr 1fr;gap:32px}
+ #t3{border:none;margin:0;padding:0}.bar{gap:8px}nav a{padding:9px 7px}
+ .hero{min-height:178px}.hero p{font-size:18px}.art{right:0}
+}
+@media(max-width:800px){
+ .bar{flex-wrap:wrap;padding:14px 0 7px;justify-content:space-between}.brand{font-size:31px}.brand svg{width:34px}
+ nav{order:3;width:100%;margin:0;justify-content:space-between;gap:0}nav a{font-size:13px}
+ .providers{grid-template-columns:1fr}.limits{grid-template-columns:repeat(2,1fr)}
+ .hero p{max-width:300px}.fob{display:none}.project strong{max-width:23vw}
+}
+@media(max-width:680px){
+ .wrap{width:92%}.head{gap:12px;padding:17px 16px}.head .split{flex-wrap:wrap}
+ h2{font-size:28px}.head .flex{gap:6px}.head .label{display:none}.head .icon{width:36px}.head .two .i{display:none}.head .sub{font-size:12px}.two{padding-inline:9px}
+ .hero{padding:20px 0 24px;display:block;min-height:0}.art{width:44%;top:14px;max-height:75px}
+ h1{font-size:clamp(36px,9vw,52px);letter-spacing:-1.5px;line-height:1.4}
+ .hero p{font-size:16px;max-width:none;margin-top:13px}
+ table,tbody{display:block}thead{position:absolute;clip-path:inset(50%);height:1px;overflow:hidden}
+ tr{display:grid;grid-template-columns:1fr auto;gap:12px 10px;align-items:center;border-top:1px solid var(--edge);padding:17px 16px}
+ td,tr+tr td,td:first-child,td:last-child{border:0;padding:0;display:block}
+ .project strong{max-width:45vw}.project{gap:9px}.project code{font-size:10px}.fob{display:block;width:27px}
+ td:nth-child(2){justify-self:end}td:nth-child(3){grid-row:2;grid-column:1/3;color:var(--muted);font-size:12px}
+ td:nth-child(3):before{content:"Memory  ·  ";font-family:system-ui}
+ td:nth-child(4){display:flex;align-items:center;gap:3px;flex-wrap:wrap}
+ td:nth-child(4):before{content:"Keep on";font:600 13px system-ui}
+ .tools{align-items:start;font-size:12px}.tools .i{margin-top:2px}
+ #health:has(#t3:not([hidden])){display:block}#t3{border-top:1px solid var(--edge);padding-top:20px;margin-top:21px}
+ .pad{padding:19px 16px}section.wide{margin-top:26px}.wide>.flex{margin-bottom:12px}
+ .provider h3{font-size:17px}nav a{padding:7px 3px;font-size:12px}
+ .limits{gap:12px}.limits label{font-size:13px}
+}
+@media(max-width:380px){.head .two .i,.fob{display:none}.head .sub{font-size:12px}.head h2{font-size:25px}.hero p{font-size:15px}.head{padding-inline:12px}}
+</style>
+</head>
+<body>
+<a class="skip sr" href="#sessions">Skip to sessions</a>
+<header><div class="wrap bar">
+<a href="#" class="brand"><svg aria-hidden="true" viewBox="0 0 48 46" fill="currentColor">
+<path d="M5 21 6 2l12 9q6-2 12 0L42 2l1 19c7 29-45 29-38 0"/>
+<g fill="var(--card)"><path d="M10 20q11-2 11 7-9 1-11-7M38 20q-11-2-11 7 9 1 11-7M21 30h6l-3 3z"/></g>
+<path d="M17 21v5m14-5v5" stroke="currentColor" stroke-width="2"/>
+<path d="M23 11l1-6 1 6 5 1-5 1-1 6-1-6-5-1z" fill="var(--gold)"/></svg>cathouse</a>
+<nav aria-label="Front desk"><a href="#sessions">Sessions</a><a href="#models">Model access</a><a href="#limits">Limits</a><a href="#health">Health</a><a href="#t3" hidden>T3 Code</a></nav>
+<button class="icon" id="theme"></button>
+</div></header>
+<main class="wrap">
+<div class="hero">
+<div><h1>Front desk</h1><p>A house of ill repute for well-behaved agents.</p></div>
+<svg class="art" aria-hidden="true" viewBox="0 0 500 184" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+<path id="spark" d="M0-10Q1 0 7 0 1 0 0 10-1 0-7 0-1 0 0-10" fill="var(--gold)" stroke="none"/>
+<pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(30)"><path d="M0 0V5" stroke-width="1.4"/></pattern>
+</defs>
+<path d="M19 154H477m-436 6h100m207 0h99M7 154h4m475 0h6"/>
+<use href="#spark" x="43" y="85"/><use href="#spark" x="141" y="43"/><use href="#spark" x="324" y="57"/><use href="#spark" x="457" y="80"/>
+<!-- A brass service bell -->
+<g transform="translate(31 62)">
+<path d="M51 25v11m-8-13h16q5 3 0 6H43q-5-3 0-6" fill="var(--gold)"/>
+<path d="M11 76q2-42 40-42t40 42z" fill="var(--gold)"/>
+<path d="M54 35q20 7 20 40h17q-3-38-37-40" fill="url(#hatch)" stroke="none"/>
+<path d="M23 59q3-11 14-15" stroke="#fff3cc" stroke-width="5"/>
+<path d="M10 75h82q6 3 0 7H10q-6-3 0-7" fill="var(--gold)"/>
+<path d="M5 91q-2-9 8-9h76q10 0 8 9z" fill="currentColor"/>
+<path d="M29 27l-8-9m13 0-3-10m44 19 8-9m-13 0 3-10"/>
+</g>
+<!-- The night clerk -->
+<path d="M137 153v-22h214v22z" fill="var(--wash)"/>
+<path d="M151 131v22m183-22v22m-173-17h161m-161 5h133m-133 6h151" stroke-width="1.1"/>
+<path d="M137 131q-10 10 0 22h16v-22z" fill="var(--accent)"/>
+<path d="M291 132q35 2 55-25c14-17 21-36 2-45-7-4-2-16 5-14 43 13 20 77-10 88q-22 9-52-4" fill="currentColor"/>
+<path d="M189 126C204 73 269 49 316 77q23 13 12 37-7 13-38 15H185z" fill="currentColor"/>
+<path d="M157 88l-3-42 31 23q15-4 29 1l27-21-2 47q6 30-37 34-53 3-45-42" fill="currentColor"/>
+<g stroke="var(--paper)">
+<path d="M159 72l-1-16 12 11m53 2 13-11-1 17m-64 23q7 8 15 0m22 0q7 8 15 0m-32 15q5 4 7-2 3 6 8 2"/>
+<path d="M241 99q-3 20-17 25m-25-17h-4l2 2zM161 106l17 1m-14 7 13-3m41-4 16-3m-14 7 15 2"/>
+<path d="M267 105q9 13-6 19m25-32q25-7 30 12" stroke-width="1.3"/>
+</g>
+<path d="M164 105l-22-5m22 12-23 3"/>
+<path d="M195 79l3-7 2 7 7 2-7 2-2 7-3-7-6-2z" fill="var(--gold)" stroke="none"/>
+<path d="M166 122q-18-9-20 4-1 8 11 7h24q9-8-15-11m81 0q-18-9-20 4-1 8 11 7h24q9-8-15-11" fill="currentColor" stroke="var(--paper)"/>
+<path d="M154 127v5m6-4v4m75-5v5m6-4v4" stroke="var(--paper)" stroke-width="1.2"/>
+<!-- A tasselled key -->
+<g transform="translate(416 27) rotate(14)">
+<circle r="12" fill="var(--paper)"/><circle r="7" stroke-width="1"/>
+<path d="M0 9v16"/><path d="M0 15 23 40 0 65-23 40z" fill="var(--gold)"/>
+<path d="M0 21 17 40 0 59-17 40z" stroke-width="1"/>
+<circle cy="36" r="4" fill="currentColor"/><path d="M0 37-3 47h6z" fill="currentColor"/>
+<path d="M0 65v9m-4 0h8l4 24q-8 4-16 0z" fill="var(--gold)"/>
+<path d="M0 78v19m-2-19-3 19m7-19 3 19" stroke-width="1"/>
+</g>
+<path d="M431 135h-39l-2 7h-8v-14h49m22 3a11 11 0 1 1-22 0 11 11 0 1 1 22 0m-6 0a5 5 0 1 1-10 0 5 5 0 1 1 10 0" fill="var(--gold)" fill-rule="evenodd"/>
+<path d="M383 145h67m-89 3h51M45 149h-9" stroke-width="1"/>
+</svg>
+</div>
+<div id="notice" role="status"></div><div id="alert" class="error" role="alert"></div>
+<div class="grid">
+<section class="card" id="sessions" aria-labelledby="rooms">
+<div class="head">
+<div><div class="flex"><h2 id="rooms">Sessions</h2><span class="label">lineup</span></div><p class="sub" id="summary" aria-live="polite">Checking Incus…</p></div>
+<div class="flex"><button class="icon" id="refresh" title="Refresh status" aria-label="Refresh status" data-icon="refresh"></button>
+<button class="two" id="clean" disabled data-icon="broom"><span>Run cleanup<span class="cmd">changethesheets</span></span></button></div>
+</div>
+<div id="empty"><p>Loading sessions…</p></div>
+<table hidden><caption class="sr">Current agent sessions</caption>
+<thead><tr><th>Project</th><th>State</th><th>Memory</th><th>Keep on</th><th>Actions</th></tr></thead><tbody></tbody></table>
+<div class="flex tools" data-icon="moon"><span><strong>Keep on</strong> <code>allnighter</code> keeps a session running when idle.</span></div>
+</section>
+<aside class="card pad" id="health" aria-labelledby="healthTitle">
+<div>
+<h2 id="healthTitle" class="flex" data-icon="pulse">Health</h2>
+<div id="metrics"><p class="sub">Checking services…</p></div>
+</div>
+<section id="t3" hidden>
+<div class="flex split"><h2>T3 Code</h2><span id="server"></span></div>
+<p class="help">Add this server in T3 Code under Settings → Environments.</p>
+<div class="flex"><button id="pair" data-icon="link">Create link</button><button id="restart">Restart</button></div>
+</section>
+</aside>
+</div>
+<section class="wide" id="models" aria-labelledby="access">
+<div class="flex split"><h2 id="access">Model access</h2><p class="help">Containers can read your keys. Use keys you can revoke.</p></div>
+<div class="providers">
+<form id="claude" class="card pad provider" autocomplete="off">
+<div class="flex split"><h3 class="flex"><span class="logo"><svg aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 2v20M2 12h20M5 5l14 14M5 19 19 5M3 8l18 8M8 3l8 18M3 16l18-8M8 21l8-18"/></svg></span>Claude Code</h3><span class="current">Checking…</span></div>
+<label>Claude access method<select name="method" disabled><option value="plan">Claude plan</option><option value="api">Anthropic API key</option><option value="gateway">Own gateway</option></select></label>
+<div class="fields"></div><div class="save"><button class="solid" disabled>Save Claude access</button></div>
+</form>
+<form id="codex" class="card pad provider" autocomplete="off">
+<div class="flex split"><h3 class="flex"><span class="logo"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="5"/><path d="m6 8 4 4-4 4m6 0h6"/></svg></span>Codex</h3><span class="current">Checking…</span></div>
+<label>Codex access method<select name="method" disabled><option value="plan">ChatGPT plan</option><option value="api">OpenAI API key</option><option value="gateway">Own gateway</option></select></label>
+<div class="fields"></div><div id="device" role="status" hidden></div>
+<div class="save"><button class="solid" disabled>Save Codex access</button><button type="button" id="login" hidden>Sign in with ChatGPT</button></div>
+</form>
+</div>
+<p class="sub">Saving replaces the previous method for that provider. New agent processes use the change.<span class="t3note" hidden> Restart T3 Code here to apply settings to chats.</span></p>
+</section>
+<section class="wide" id="limits" aria-labelledby="limitTitle">
+<div class="flex split"><h2 id="limitTitle">Limits</h2></div>
+<form class="card pad" id="limitForm">
+<div class="limits">
+<label>CPUs<input type="number" name="cpu" min="1" max="1024" required></label>
+<label>Memory (GiB)<input type="number" name="memory" min="1" max="65536" required></label>
+<label>Disk (GiB)<input type="number" name="disk" min="1" max="1048576" required></label>
+<label>Running at once<input type="number" name="running" min="1" max="1024" required></label>
+<label>Idle minutes<input type="number" name="idle" min="1" max="525600" required></label>
+</div>
+<p class="help">CPU, memory and disk apply to new or fresh containers. The running limit applies on the next start. The idle limit applies at the next cleanup.<span class="t3note" hidden> Restart T3 Code to update its limits.</span></p>
+<div class="save"><button class="solid" disabled>Save limits</button></div>
+</form>
+</section>
+<footer>cathouse &nbsp; ✦ &nbsp; Front desk</footer>
+</main>
+<dialog aria-labelledby="title"><div class="flex split"><h2 id="title"></h2><button id="close" aria-label="Close" class="icon" data-icon="close"></button></div><div id="detail"></div></dialog>
+<script nonce="NONCE">
+'use strict'
+const $ = s => document.querySelector(s)
+const $$ = s => document.querySelectorAll(s)
+const icons = {
+  sun:'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
+  moon:'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z',
+  refresh:'M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-14-5M4 13a8 8 0 0 0 14 5',
+  broom:'M21 2l-9 10M8 11l5-1 2 2-1 5M8 11l6 6-6 5-6-6zM5 19l3-3',
+  pulse:'M2 12h5l3-9 4 18 3-9h5',
+  box:'M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10',
+  time:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',
+  link:'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',
+  drive:'M3 12l3-8h12l3 8v7H3zM3 12h18m-14 3.5h1m3 0h1',
+  stop:'M6 6h12v12H6z',start:'M6 4l13 8-13 8z',close:'M6 6l12 12M18 6 6 18',
+  dots:'M5 12h.1m7 0h.1m7 0h.1',trash:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7'
+}
+function icon(id) {
+  return `<svg aria-hidden="true" class="i" viewBox="0 0 24 24"><path d="${icons[id]}" stroke-width="${id==='dots'?3.6:1.9}"/></svg>`
+}
+$$('[data-icon]').forEach(el => el.insertAdjacentHTML('afterbegin',icon(el.dataset.icon)))
+function theme(dark) {
+  document.documentElement.dataset.theme = dark?'dark':'light'
+  $('#theme').innerHTML = icon(dark?'sun':'moon')
+  $('#theme').setAttribute('aria-label',dark?'Use light theme':'Use dark theme')
+}
+theme(localStorage.theme ? localStorage.theme==='dark' : matchMedia('(prefers-color-scheme:dark)').matches)
+$('#theme').onclick=()=>{
+  theme(document.documentElement.dataset.theme!=='dark')
+  localStorage.theme=document.documentElement.dataset.theme
+}
+
+const dialog = $('dialog')
+$('#close').onclick=()=>dialog.close()
+function modal(title, html) {
+  $('#title').textContent=title
+  $('#detail').innerHTML=html
+  if (!dialog.open) dialog.showModal()
+  $('#close').focus()
+}
+function confirmAction(title,message,button,go) {
+  modal(title,`<p>${message}</p><div class="save"><button id="cancel">Cancel</button><button id="confirm" class="solid">${button}</button></div>`)
+  $('#cancel').onclick=()=>dialog.close()
+  $('#cancel').focus()
+  $('#confirm').onclick=()=>{dialog.close();go()}
+}
+let noticeTimer
+function notify(text,permanent=false) {
+  clearTimeout(noticeTimer)
+  $('#notice').textContent=text
+  if (!permanent) noticeTimer=setTimeout(()=>$('#notice').textContent='',4200)
+}
+function error(message) {
+  notify('')
+  $('#alert').textContent=message
+  $('#alert').scrollIntoView({block:'center'})
+}
+async function api(path,data) {
+  let response, value
+  try {
+    response=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
+    value=await response.json()
+  } catch {throw Error('Could not reach the front desk. Check the cathouse-ui service and refresh.')}
+  if(!response.ok) throw Error(value.error || 'Request failed. Please refresh.')
+  return value
+}
+let busy=false, state
+async function task(progress,work) {
+  if (busy) return
+  busy=true
+  $('#alert').textContent=''
+  notify(progress,true)
+  const focus=document.activeElement
+  const controls=$$('main button:enabled')
+  controls.forEach(b=>b.disabled=true)
+  try {
+    const result=await work()
+    notify(result || '')
+  } catch(e) {
+    if (!state) {
+      $('#summary').textContent='Status unavailable'
+      $('#empty').textContent='Refresh to retry.'
+      $('#metrics').textContent='Service status unavailable.'
+      $$('.current').forEach(el=>el.textContent='Unavailable')
+    }
+    error(e.message)
+  } finally {
+    busy=false
+    controls.forEach(b=>b.disabled=false)
+    $('#clean').disabled=!state?.sessions
+    $('#pair').disabled=!state?.t3?.server
+    if(!dialog.open && document.activeElement===document.body && focus!==document.body)
+      (focus.isConnected?focus:document.getElementById(focus.id)||$('#refresh')).focus({preventScroll:true})
+  }
+}
+async function reload() {
+  const next=await api('status')
+  renderSessions(next.sessions,next.t3)
+  renderHealth(next)
+  for(const form of $$('.provider')) {
+    const info=next.models[form.id]
+    form.querySelector('select').disabled=false
+    form.querySelector('button').disabled=false
+    const badge=form.querySelector('.current')
+    badge.className='current pill'+(info.set?' good':'')
+    badge.textContent=({api:'API key',plan:'Plan',gateway:'Gateway'})[info.method]+(info.set?' · Set':' · Not set')
+    if(!form.dataset.dirty) {
+      form.elements.method.value=info.method
+      showFields(form,info)
+    }
+  }
+  const limits=$('#limitForm')
+  if(!limits.dataset.dirty) {
+    for(const [name,value] of Object.entries(next.limits)) limits.elements[name].value=value
+  }
+  limits.querySelector('button').disabled=false
+  state=next
+}
+function action(data,message,done) {
+  return task('Working…',async()=>{
+    const result=await api('action',data)
+    if(done) done(result)
+    await reload()
+    return typeof message==='function'?message(result):message
+  })
+}
+$('#refresh').onclick=()=>task('Refreshing…',reload)
+$('#clean').onclick=()=>confirmAction('Run cleanup?',
+  'Idle sessions will stop. Containers for deleted or archived T3 Code chats may be removed, including their packages, databases and files outside the project. Project files and shared agent history stay.',
+  'Run cleanup',()=>action({action:'changethesheets'},r=>`Cleanup complete. Sessions stopped or removed: ${r.count}.`))
+
+function fob(n) {
+  return `<svg class="fob" viewBox="0 0 34 48" aria-hidden="true">
+    <path d="M17 2Q24 2 32 18v12Q24 46 17 46T2 30V18Q10 2 17 2Z" fill="var(--tag)" stroke="currentColor"/>
+    <circle cx="17" cy="10" r="2" fill="currentColor"/>
+    <text x="17" y="31" text-anchor="middle" fill="currentColor" font-family="serif" font-size="16" font-weight="bold">${String(n).padStart(2,'0')}</text>
+    </svg>`
+}
+function renderSessions(rooms,t3) {
+  const empty=$('#empty')
+  $('table').hidden=!rooms?.length
+  empty.hidden=!!rooms?.length
+  if(!rooms) {
+    $('#summary').textContent='Status unavailable'
+    empty.innerHTML=`${icon('box')}<h3>Can’t reach Incus</h3><p>Check that Incus is running and your account belongs to incus-admin, then refresh.</p>`
+    return
+  }
+  const running=rooms.filter(r=>r.state==='running').length
+  $('#summary').textContent=`${running} running · ${rooms.filter(r=>r.state==='stopped').length} stopped`
+  if (!rooms.length) empty.innerHTML=`${icon('box')}<h3>No sessions yet</h3><p>${t3?'Start a chat in T3 Code or run':'Run'} an agent in a project folder.</p><code>cathouse hookup ~/project claude</code>`
+  $('tbody').replaceChildren(...rooms.map((r,index)=>{
+    const row=document.createElement('tr'), on=r.state==='running'
+    const cmd=on?'pullout':'turnon', label=on?'Stop':'Start'
+    row.innerHTML=`<td><div class="project">${fob(index+1)}<div><strong></strong><code></code></div></div></td>
+      <td><span class="pill${on?' good':''}"></span></td><td></td>
+      <td><button role="switch" class="switch" aria-checked="${r.keep}"><span></span></button></td>
+      <td><div class="flex"><button class="two action">${icon(on?'stop':'start')}<span>${label}<span class="cmd">${cmd}</span></span></button>
+      <button class="icon more" title="Fresh container or remove">${icon('dots')}</button></div></td>`
+    row.querySelector('strong').textContent=r.project
+    row.querySelector('code').textContent=r.name
+    row.querySelector('.pill').textContent=r.state[0].toUpperCase()+r.state.slice(1)
+    row.cells[2].textContent=r.memory||'—'
+    function control(cls,title,click) {
+      const btn=row.querySelector('.'+cls)
+      btn.setAttribute('aria-label',title+' for '+r.project)
+      btn.id=cls+r.name
+      btn.onclick=click
+    }
+    control('switch','Keep on when idle',()=>action({action:'allnighter',name:r.name,keep:!r.keep},
+      r.keep?'Idle cleanup enabled.':'This session will stay on when idle.'))
+    control('action',label,()=>action({action:cmd,name:r.name},on?'Session stopped.':'Session started.'))
+    control('more','More actions',()=>{
+      modal(r.project,`<button id="fresh" class="two">${icon('refresh')}<span>Fresh container<span class="cmd">roundtwo</span></span></button>
+        <button id="remove" class="two warn">${icon('trash')}<span>Remove session<span class="cmd">kickout</span></span></button>`)
+      for(const fresh of [true,false]) {
+        const verb=fresh?'Replace container':'Remove session'
+        $(fresh?'#fresh':'#remove').onclick=()=>confirmAction(verb+' for '+r.project+'?',
+          (fresh?'This deletes the current container and starts a new one.':'This deletes the session’s container.')+
+          ' Running processes stop. Installed packages, databases and files outside the project are lost. Project files and shared agent history stay.',
+          verb,()=>action({action:fresh?'roundtwo':'kickout',name:r.name},fresh?'Fresh container started.':'Session removed.'))
+      }
+    })
+    return row
+  }))
+}
+function renderHealth({sessions,storage,cleanup,t3}) {
+  function metric(id,name,ok,yes,no) {
+    return `<div class="metric"><span class="flex">${icon(id)}${name}</span><b class="${ok?'online':'warn'}"><span class="dot"></span>${ok?yes:no}</b></div>`
+  }
+  const gib=n=>Number((n/2**30).toFixed(1))
+  $('#metrics').innerHTML=metric('box','Incus',sessions,'Connected','Unavailable')+
+    metric('time','Auto cleanup',cleanup,'Active','Inactive')+
+    (t3?metric('link','Port forwarding',t3.ports,'Active','Inactive'):'')+
+    `<div class="metric sep"><span class="flex">${icon('drive')}Storage</span>
+    <b>${storage?gib(storage.used)+' / '+gib(storage.total)+' GiB':'Unavailable'}</b></div>`+
+    (storage?.total?`<progress aria-label="Storage used" value="${storage.used}" max="${storage.total}"></progress>`:'')
+  for(const [bad,hint] of [
+    [!cleanup,'Enable the cathouse-clean timer or run cleanup here.'],
+    [t3&&!t3.ports,'Check the cathouse-ports service. Chat previews may be unavailable.'],
+    [sessions&&!storage,'Check the Incus storage pool and cathouse-base container.'],
+    [storage?.total && storage.used/storage.total>.9,'Storage is almost full. Remove unused containers.'],
+    [t3&&!t3.server,'Restart the T3 Code server to create a link.']
+  ]) if(bad) $('#metrics').insertAdjacentHTML('beforeend',`<p class="warn">${hint}</p>`)
+  $$('#t3, a[href="#t3"], .t3note').forEach(el=>el.hidden=!t3)
+  $('#server').className='pill'+(t3?.server?' good':'')
+  $('#server').textContent=t3?.server?'Running':'Stopped'
+}
+$('#restart').onclick=()=>confirmAction('Restart T3 Code?',
+  'Connected clients will disconnect and running chats may be interrupted. Saved settings will take effect when the server starts.',
+  'Restart server',()=>action({action:'restart'},'T3 Code restarted.'))
+$('#pair').onclick=()=>task('Creating link…',async()=>{
+  const {link}=await api('action',{action:'pair'})
+  modal('Connect T3 Code',`<p>Paste this private link into Add environment. It grants access to your server for pairing and expires in one hour.</p>
+    <label>Connection link<input readonly id="link"></label><div class="save"><button class="solid" id="copy">Copy link</button></div>`)
+  $('#link').value=link
+  $('#copy').onclick=async()=>{
+    $('#link').select()
+    try {await navigator.clipboard.writeText(link); $('#copy').textContent='Copied'}
+    catch {$('#copy').textContent='Select and copy the link'}
+  }
+})
+
+function showFields(form,info) {
+  const method=form.elements.method.value, codex=form.id==='codex'
+  const plan=method==='plan', gateway=method==='gateway'
+  const signed=codex && plan && info.method==='plan'
+  if(codex) $('#login').hidden=!signed
+  let help
+  if(gateway) help='Use a gateway such as CLIProxyAPI that the container can reach.'+(codex?' Include the /v1 path.':'')
+  else if(!plan) help=codex?'Use an OpenAI API key. API usage is billed separately from ChatGPT.':'Use an Anthropic API key. API usage is billed separately from your Claude plan.'
+  else if(!codex) help='Run <code>claude setup-token</code> and paste the plan token below.'
+  else help=(signed?'':'Save this method to clear your Codex key, then sign in. ')+
+    (signed&&info.set?'A saved login was found. ':'')+'Codex runs device sign-in in a container. Finish on OpenAI’s site.'
+  const placeholder=info.set&&info.method===method?'Enter a replacement':'Required'
+  const name=gateway?'Gateway key':plan?'Plan token':'API key'
+  form.querySelector('.fields').innerHTML=`<p class="help">${help}</p>`+
+    (gateway?`<label>Gateway address<input type="url" name="url" required maxlength="1024" placeholder="https://gateway.example${codex?'/v1':''}"></label>`:'')+
+    (codex&&plan?'':`<label>${name}<input type="password" name="key" autocomplete="new-password" required maxlength="4096" placeholder="${placeholder}"></label>`)
+}
+for(const form of $$('.provider')) {
+  form.oninput=()=>form.dataset.dirty='1'
+  form.elements.method.onchange=()=>showFields(form,state.models[form.id])
+  form.onsubmit=e=>{
+    e.preventDefault()
+    const data=Object.fromEntries(new FormData(form))
+    action({...data,action:'model',provider:form.id},'Access method saved.'+(state.t3?' Restart T3 Code to apply it to chats.':''),()=>{
+      delete form.dataset.dirty
+      form.querySelector('.fields').replaceChildren()
+      if(form.id==='codex') $('#device').hidden=true
+    })
+  }
+}
+const limits=$('#limitForm')
+limits.oninput=()=>limits.dataset.dirty='1'
+limits.onsubmit=e=>{
+  e.preventDefault()
+  const data={action:'limits'}
+  for(const [k,v] of new FormData(limits)) data[k]=Number(v)
+  action(data,'Limits saved.',()=>delete limits.dataset.dirty)
+}
+let poll
+function displayLogin(result) {
+  clearTimeout(poll)
+  const el=$('#device')
+  el.hidden=false
+  if(result.state==='failed') {
+    el.textContent='Sign-in failed or expired. Check that Codex is installed and a container can start, then try again.'
+  } else if(result.state==='done') {
+    el.textContent='Codex sign-in completed.'
+    task('Refreshing…',reload)
+  } else {
+    if(result.code) {
+      if(!el.querySelector('code')) el.innerHTML='<a target="_blank" rel="noreferrer" href="https://auth.openai.com/codex/device">Open OpenAI device sign-in</a> and enter <code></code>. Do not share the code.'
+      el.querySelector('code').textContent=result.code
+    } else el.textContent='Starting Codex in a container…'
+    poll=setTimeout(async()=>{
+      try {displayLogin(await api('device'))} catch(e) {el.textContent=e.message}
+    },1800)
+  }
+}
+$('#login').onclick=()=>task('Starting sign-in…',async()=>displayLogin(await api('action',{action:'login'})))
+task('',reload)
+</script>
+</body>
+</html>

@@ -72,7 +72,8 @@ upgrade.
 - Runs one Docker container called `cathouse`, which starts whenever Docker does. It's privileged and
   can read and change files in your home folder, but each session only gets its own project folder.
 - Uses up to 15 GB of disk for sessions, inside Docker.
-- Uses ports 3780 and 3800–3849, on your Mac only. Dev servers in sessions appear on the latter.
+- Uses ports 3780, 3781 and 3800–3849, on your Mac only. Dev servers in sessions appear on the last
+  group.
 - Adds the `cathouse` command to `~/.local/bin`.
 
 **On Ubuntu**
@@ -83,6 +84,7 @@ upgrade.
 - Keeps your user services running after you log out.
 - Adds a firewall rule if you use Docker or ufw, so containers can get online.
 - If you have T3 Code, runs a second server on port 3780, next to your normal one.
+- Runs a small settings page on port 3781, reachable only from this computer.
 - Keeps agent history and settings in `~/.t3-cathouse`.
 
 </details>

@@ -101,7 +101,7 @@ mac() {
     echo "  - it's called cathouse, and starts whenever Docker does"
     echo "  - it's privileged, and can read and change files in $HOME; each session only gets its own folder"
     echo "  - sessions can use up to ${CATHOUSE_POOL:-15GiB} of disk"
-    echo "  - it uses ports 3780 and $MAC_PORTS on this Mac only"
+    echo "  - it uses ports 3780, 3781 and $MAC_PORTS on this Mac only"
     if [ "${CATHOUSE_YES:-0}" != 1 ]; then
       has_tty || die "no terminal to ask on. Set CATHOUSE_YES=1 to go ahead."
       ask "Go ahead? [y/N] "
@@ -115,14 +115,14 @@ mac() {
     docker rm -f cathouse >/dev/null 2>&1 || true   # sessions and settings are in the volumes
     docker run -d --name cathouse --hostname cathouse --privileged --cgroupns private --tmpfs /run --restart unless-stopped \
       -v cathouse-incus:/var/lib/incus -v cathouse-home:"/home/$user" -v "$HOME:$HOME" \
-      -p 127.0.0.1:3780:3780 -p "127.0.0.1:$MAC_PORTS:$MAC_PORTS" cathouse >/dev/null
+      -p 127.0.0.1:3780:3780 -p 127.0.0.1:3781:3781 -p "127.0.0.1:$MAC_PORTS:$MAC_PORTS" cathouse >/dev/null
   fi
   tries=0
   until docker exec -u "$user" -e XDG_RUNTIME_DIR="/run/user/$(id -u)" cathouse systemctl --user list-units >/dev/null 2>&1; do
     tries=$((tries + 1)); [ "$tries" -lt 40 ] || die "the container didn't start. See:  docker logs cathouse"; sleep 1
   done
   agents=; ! have codex || agents=codex; { have claude || [ -z "$agents" ]; } && agents="$agents claude"; ! have t3 || agents="$agents t3"
-  tar -C "$src" -cf - bin shell setup.sh install.sh | docker exec -i cathouse sh -c 'rm -rf /opt/cathouse; mkdir /opt/cathouse; tar -C /opt/cathouse -xf -; chmod -R a+rX /opt/cathouse'
+  tar -C "$src" -cf - bin shell ui setup.sh install.sh | docker exec -i cathouse sh -c 'rm -rf /opt/cathouse; mkdir /opt/cathouse; tar -C /opt/cathouse -xf -; chmod -R a+rX /opt/cathouse'
   has_tty && [ "${CATHOUSE_YES:-0}" != 1 ] && tty=-it || tty=-i
   if [ "$tty" = -it ]; then exec 3</dev/tty; else exec 3</dev/null; fi
   docker exec $tty -u "$user" -e XDG_RUNTIME_DIR="/run/user/$(id -u)" -e HOME="/home/$user" -e USER="$user" -e LANG=C.UTF-8 \
@@ -215,7 +215,8 @@ main() {
     fi
   fi
   if [ ! -x "$t3" ]; then
-    echo; say "Open for business. Try:  cathouse hookup ~/some/project claude"; return
+    echo; say "Open for business. Try:  cathouse hookup ~/some/project claude"
+    say "Prefer a page to a terminal? Run:  cathouse ui"; return
   fi
   systemctl --user restart cathouse
 
@@ -227,6 +228,7 @@ main() {
   say "Open for business. In T3 Code, go to Settings > Environments > Add environment and paste:"
   echo "  $link"
   say "The link works for an hour. From the terminal, try:  cathouse hookup ~/some/project claude"
+  say "For sessions, settings and sign-in, run:  cathouse ui"
   [ -n "${CATHOUSE_ON_MAC:-}" ] || say "T3 Code on another device? Run:  $t3 pair --base-dir $home --tailscale --tailscale-serve-port 8443"
 }
 
