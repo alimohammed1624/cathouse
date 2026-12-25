@@ -75,7 +75,7 @@ cp "$HOME/.config/cathouse/env" "$W/env"; sed -i 's#^ANTHROPIC_BASE_URL=.*#ANTHR
 check "reaches a gateway at localhost" "$(CATHOUSE_ENV=$W/env $C run "$W/plain" claude -p 'RUN: echo "via-localhost"' --dangerously-skip-permissions </dev/null 2>&1)" "via-localhost"
 kill $gw
 if [ -x "$HOME/.local/share/cathouse/bin/pi-real" ]; then
-  $C run "$W/plain" claude -p 'RUN: sleep 8' --dangerously-skip-permissions </dev/null >/dev/null 2>&1 & sleep 4
+  $C run "$W/plain" claude --version </dev/null >/dev/null; $C run "$W/plain" sleep 8 </dev/null & sleep 3
   check "won't swap agents under a running one" "$($C run "$W/plain" pi --version </dev/null 2>&1)" "another agent is still running"; wait $!
 fi
 check "works with no T3 Code data at all" "$(CLAUDE_CONFIG_DIR=$W/none/claude CATHOUSE_T3_HOME=$W/none $C run "$W/plain" echo hi </dev/null 2>&1; CATHOUSE_T3_HOME=$W/none "$C" clean 2>&1)" "hi"
