@@ -21,7 +21,8 @@ A second, unmodified T3 Code server runs next to your normal one. The wrappers s
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
 | `bin/cathouse` | Creates, starts, stops and removes containers. |
 | `bin/cathouse-ports` | Makes dev servers inside containers show up in T3 Code, under the right chat. |
-| `install.sh` | Builds the base container and sets up the services. |
+| `install.sh` | Prepares the system, then runs `setup.sh`. |
+| `setup.sh` | Builds the base container and sets up the services. |
 | `test/e2e.sh` | Checks all of this on a disposable machine, using a stand-in model. |
 
 Codex starts and resumes threads with a T3 Code chat ID in the shell configuration. The wrapper uses that ID to start the right container, then routes turns, approvals and interrupts by Codex thread ID. Only provider discovery and history management can use the local app-server. If check-in fails, the turn fails. After a container disappears, the next turn resumes from `~/.t3-cathouse/codex`.
