@@ -106,7 +106,7 @@ check "and so is another folder of it" "$($C run "$W/side-c/part" true </dev/nul
 "$C" lightsout "$W/side-c"
 check "until that one is stopped" "$($C run "$W/side-c/.trees/in" echo opened </dev/null 2>&1; $C run "$W/side-c" true </dev/null 2>&1)" "opened
 cathouse: another session is already open"
-"$C" lightsout "$W/side-c/.trees/in"; shared() { CATHOUSE_ALLOW_SHARED=1 $C exec "share$1-$X" "$W/side-c/.trees/in" echo "chat$1" </dev/null 2>/dev/null; }
+"$C" lightsout "$W/side-c/.trees/in"; shared() { CATHOUSE_ALLOW_SHARED=1 T3CODE_THREAD_ID=share$1-$X $C exec "share$1-$X" "$W/side-c/.trees/in" echo "chat$1" </dev/null 2>/dev/null; }
 check "chats may share a working copy on purpose" "$(shared 1; shared 2)" "chat1
 chat2"
 "$C" rm "share1-$X"; "$C" rm "share2-$X"
@@ -129,6 +129,18 @@ grep -v '^ANTHROPIC_' "$HOME/.config/cathouse/env" >"$W/unset"
 check "but uses them when nothing is saved" "$(CATHOUSE_ENV=$W/unset mine)" "[sk-personalx:y] http://elsewhere.invalid mine"
 check "won't share its own keys and history" "$($C run "$B" true </dev/null 2>&1; $C run "$HOME/.config" true </dev/null 2>&1; $C run "$B/claude" true </dev/null 2>&1 | grep -c 'saved keys')" "saved keys and every session's history. Choose a project folder.
 1"
+mkdir -p "$W/dots/one" "$W/dots/two"; echo secret >"$W/dots/two/file"
+$C run "$W/dots/one" true </dev/null; $C run "$W/dots/two" true </dev/null; git -C "$W/dots" init -q; "$C" clean >/dev/null
+check "a session never sees more than when it was made" "$($C run "$W/dots/one" ls "$W/dots/two" </dev/null 2>&1)" "No such file"
+"$C" lightsout "$W/dots/two"; "$C" freshenup "$W/dots/one" >/dev/null
+check "until it gets a fresh container" "$($C run "$W/dots/one" cat "$W/dots/two/file" </dev/null 2>&1)" "secret"
+"$C" rm "$W/dots/one"; "$C" rm "$W/dots/two"
+mkdir -p "$W/fake/.config/cathouse" "$W/fake/.config/nvim"; git -C "$W/fake/.config" init -q; echo key >"$W/fake/.config/cathouse/env"
+check "a private folder that's a repository isn't shared from inside" "$(HOME=$W/fake CATHOUSE_ENV=$HOME/.config/cathouse/env $C run "$W/fake/.config/nvim" ls "$W/fake/.config/cathouse" </dev/null 2>&1)" "No such file"
+"$C" rm "$W/fake/.config/nvim"
+mkdir "$W/notes"; "$C" warmup "n1$X" "$W/notes" >/dev/null
+check "named sessions can't share files either" "$($C warmup "n2$X" "$W/notes" 2>&1)" "another session is already open on these files"
+"$C" rm "n1$X"; "$C" rm "n2$X" 2>/dev/null
 check "won't share the whole home folder" "$($C run "$HOME" true </dev/null 2>&1)" "whole home folder"
 mkdir "$W/bin"; printf '#!/bin/sh\ncase "$*" in "list ^cathouse"*"-c s -f csv") echo no >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/bin/incus"; chmod +x "$W/bin/incus"
 $C run "$W/plain" sudo touch /opt/precious </dev/null
@@ -290,7 +302,7 @@ done
 cleanup
 T1= T2=full-a-$X T3=full-b-$X T4=full-c-$X
 for t in "$T2" "$T3" "$T4"; do
-  "$C" start "$t" "$W/plain" >/dev/null && "$C" overnight "$t"
+  mkdir -p "$W/$t"; "$C" start "$t" "$W/$t" >/dev/null && "$C" overnight "$t"
 done
 full="cathouse: 3 sessions are already working. Wait for one to finish, or raise the limit with:  cathouse frontdesk"
 for agent in claudeAgent codex pi opencode; do

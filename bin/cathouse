@@ -69,9 +69,28 @@ halt() { # container; asks nicely first
 devices_of() { incus list "^$1\$" -f json </dev/null | jq -r '.[].devices // {} | keys[]'; }   # `config device list` draws a table since Incus 7
 status_of() { incus list "^$1\$" -c s -f csv </dev/null; }
 
+private() { # full path -> why it can't be shared, if it can't
+  local own
+  for own in "$HOME" $MAC; do
+    [ "$1" != / ] && [[ $own/ != "$1"/* ]] || { echo "that would share your whole home folder, with everything in it. Choose a project folder inside it."; return; }
+  done
+  case $1 in "$T3_HOME"/worktrees/*) return ;; esac
+  for own in "$T3_HOME" "$HOME/.config/cathouse"; do
+    [[ $1/ != "$own"/* && $own/ != "$1"/* ]] || { echo "that folder holds cathouse's saved keys and every session's history. Choose a project folder."; return; }
+  done
+  own=${1#/}; own=${own%%/*}
+  case $own in tmp|run|dev) echo "folders in /$own can't be shared, because each container has its own. Use one elsewhere." ;; esac
+}
+# What a session can see: the whole repository its folder is in, unless that takes in something private. Decided when it's
+# created and never widened later, for example because someone turned a folder above it into a repository.
+scope_of() { # cwd
+  local top; top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && [ -z "$(private "$top")" ] && echo "$top" || echo "$1"
+}
+
 mounts_for() { # cwd container -> lines of: device, source, path in container, read-only
   local cwd=$1 root f g seen=() s i=0 cfg=$CLAUDE_CONFIG_DIR
-  root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) && ! holds_home "$root" || root=$cwd   # dotfiles are often a repository
+  root=$(incus config get "$2" user.cathouse.scope </dev/null) || return 1
+  if [ -z "$root" ] || [ ! -d "$root" ] || [[ $cwd/ != "$root"/* ]]; then root=$(scope_of "$cwd"); q config set "$2" user.cathouse.scope="$root" || return 1; fi
   # A folder session created by entertain may be reopened by name, including from the UI.
   if [ -d "$root/.git" ] && [ "${CATHOUSE_ALLOW_SHARED:-0}" != 1 ] && [ "$(thread_of "$2")" != "folder:$cwd" ]; then
     die "this session uses the project's own checkout, which others would share. Start it in a new worktree."; return 1
@@ -176,7 +195,7 @@ sync_gateways() { # container
 }
 
 copy_base() { # container thread-id cwd
-  q copy "$BASE" "$1" -c user.cathouse.thread="$2" -c user.cathouse.cwd="$3" ${CATHOUSE_EXTRA:+-c user.cathouse.extra=true} -c boot.autostart=false -c limits.cpu="${CATHOUSE_CPU:-2}" \
+  q copy "$BASE" "$1" -c user.cathouse.thread="$2" -c user.cathouse.cwd="$3" -c user.cathouse.scope="$(scope_of "$3")" ${CATHOUSE_EXTRA:+-c user.cathouse.extra=true} -c boot.autostart=false -c limits.cpu="${CATHOUSE_CPU:-2}" \
     -c limits.memory="${CATHOUSE_MEM:-2GiB}"
 }
 equip() { # container
@@ -204,14 +223,14 @@ chat_state() { # container thread-id -> archived-seconds deleted idle-seconds bu
   echo "$2 $3 $4 $5"
 }
 
-# Two folders' sessions never have the same files open, such as a project and a worktree inside it. T3 Code's chats may share one on purpose.
-alone() { # container thread-id
-  local mine n path thread; mine=$(incus config device get "$1" work path </dev/null) || return 1
-  while IFS=$'\t' read -r n path thread; do
-    [ "$n" != "$1" ] && [[ $2 == folder:* || $thread == folder:* ]] || continue
+# Two sessions never have the same files open, such as a project and a worktree inside it. Only T3 Code's chats may, as it does that on purpose.
+alone() { # container
+  local mine chat n path theirs; mine=$(incus config device get "$1" work path </dev/null) && chat=$(incus config get "$1" user.cathouse.chat </dev/null) || return 1
+  while IFS=$'\t' read -r n path theirs; do
+    [ "$n" != "$1" ] && [ "$chat$theirs" != truetrue ] || continue
     case $path/ in "$mine"/*) ;; *) case $mine/ in "$path"/*) ;; *) continue ;; esac ;; esac
     die "another session is already open on these files, in ${path/#"$HOME"/\~}. Stop it with  cathouse lightsout $n  or use a Git worktree beside the project, not inside it."; return 1
-  done < <(incus list '^cathouse-[0-9a-f]{12}$' status=running -f json </dev/null | jq -r '.[] | [.name, .devices.work.path // "-", .config["user.cathouse.thread"]] | @tsv')
+  done < <(incus list '^cathouse-[0-9a-f]{12}$' status=running -f json </dev/null | jq -r '.[] | [.name, .devices.work.path // "-", .config["user.cathouse.chat"] // ""] | @tsv')
 }
 
 make_room() { # stop the longest-idle container if the limit is reached
@@ -282,7 +301,8 @@ start() { # thread-id cwd
     fi
     if [ "$(status_of "$n")" != RUNNING ]; then
       exec 8>"$RUN/start.lock"; flock 8
-      alone "$n" "$1" || exit 1
+      [ "${T3CODE_THREAD_ID:-}" != "$1" ] || q config set "$n" user.cathouse.chat=true || exit 1
+      alone "$n" || exit 1
       make_room || exit 1
       q start "$n" 2>/dev/null || { sleep 3; q start "$n"; } || {
         q stop -f "$n" 2>/dev/null
@@ -385,17 +405,11 @@ lineup() {
 }
 thread_of() { incus config get "$(name_of "$1")" user.cathouse.thread </dev/null; }
 folder() { # path -> its full path, if it can be shared
-  local path
+  local path why
   [ -d "$1" ] && path=$(realpath -e "$1") || { die "there's no folder at $1"; return 1; }
-  ! holds_home "$path" || { die "that would share your whole home folder, with everything in it. Choose a project folder inside it."; return 1; }
-  local own; case $path/ in "$T3_HOME"/worktrees/?*) ;; *)
-    for own in "$T3_HOME" "$HOME/.config/cathouse"; do
-      [[ $path/ != "$own"/* && $own/ != "$path"/* ]] || { die "that folder holds cathouse's saved keys and every session's history. Choose a project folder."; return 1; }
-    done ;; esac
-  case $path/ in /tmp/*|/run/*|/dev/*) path=${path#/}; die "folders in /${path%%/*} can't be shared, because each container has its own. Use one elsewhere."; return 1 ;; esac
+  why=$(private "$path"); [ -z "$why" ] || { die "$why"; return 1; }
   echo "$path"
 }
-holds_home() { local home; [ "$1" != / ] || return 0; for home in "$HOME" $MAC; do case $home/ in "${1%/}"/*) return 0 ;; esac; done; return 1; }
 session() { # what someone typed -> container name, if there is one
   local n
   [ -n "$1" ] || { die "which session? Give its project folder, or its name from:  cathouse lineup"; return 1; }
@@ -411,7 +425,7 @@ case ${1:-} in
   ls|lineup) lineup ;;
   start|warmup)
     [ -n "${2:-}" ] || bad "which session? Give it a name and a project folder."
-    if [ -n "${3:-}" ]; then start "$2" "$3"; else n=$(session "$2"); cwd=$(folder_of "$n"); start "$(thread_of "$n")" "$cwd"; fi ;;
+    if [ -n "${3:-}" ]; then start "$2" "$3"; else n=$(session "$2") || { echo "  To make one, give its project folder too:  cathouse warmup $2 <folder>" >&2; exit 1; }; cwd=$(folder_of "$n"); start "$(thread_of "$n")" "$cwd"; fi ;;
   shell|visit) n=$(session "${2:-}"); cwd=$(folder_of "$n"); tid=$(thread_of "$n"); run_in "$tid" "$cwd" /bin/bash ;;
   keep|overnight)
     case ${3:-on} in on) on=true ;; off) on=false ;; *) bad "that's either on or off." ;; esac

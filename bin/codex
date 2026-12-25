@@ -125,7 +125,7 @@ async def launch(room=None, cwd=None):
     cmd = [REAL] if not room else [HERE / "cathouse", "exec", room, cwd, "/usr/local/bin/codex"]
     process = await asyncio.create_subprocess_exec(
         *cmd, *ARGS, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE if room else None, limit=128 << 20)
+        stderr=asyncio.subprocess.PIPE if room else None, limit=128 << 20, env={**os.environ, "T3CODE_THREAD_ID": room or ""})
     server = Server(process, room)
     if room:
         reply = await server.request("initialize", initialization)
