@@ -1,0 +1,105 @@
+#!/usr/bin/python3 -I
+"""Run the installed Pi or OpenCode with cathouse's own history and API settings."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from urllib.request import Request, urlopen
+
+env = os.environ
+here = Path(__file__).parent
+home = Path(env.get("CATHOUSE_T3_HOME", Path.home() / ".t3-cathouse"))
+agent = Path(__file__).name
+local = agent == "agent"  # host discovery
+if local:
+    agent = sys.argv.pop(1)
+for key in ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+    env.pop(key, None)
+
+
+def gateways():
+    for provider, address, token in (
+        ("anthropic", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"),
+        ("openai", "CATHOUSE_CODEX_URL", "CATHOUSE_CODEX_KEY"),
+    ):
+        url = env.get(address, "").rstrip("/")
+        if not url or not env.get(token):
+            continue
+        if url == "https://api.openai.com/v1":
+            env["OPENAI_API_KEY"] = env[token]
+            continue
+        if provider == "anthropic":
+            url = url.removesuffix("/v1") + "/v1"
+        request = Request(url + "/models", headers={"Authorization": "Bearer " + env[token]})
+        try:
+            with urlopen(request, timeout=4) as response:
+                ids = [m["id"] for m in json.load(response)["data"] if m.get("id")]
+        except (OSError, ValueError, KeyError, TypeError):
+            ids = []
+        # Some gateways serve both APIs from the same catalog.
+        if env.get("ANTHROPIC_AUTH_TOKEN") and env.get("CATHOUSE_CODEX_KEY"):
+            ids = [i for i in ids if ("claude" in i.lower()) == (provider == "anthropic")]
+        if ids:
+            yield provider, url, token, ids
+
+
+def pi_models(root):
+    # Pi has one models.json. Only maintain providers using our key references.
+    generated = {}
+    for provider, url, token, ids in gateways():
+        anthropic = provider == "anthropic"
+        generated["cathouse-" + provider] = dict(
+            baseUrl=url.removesuffix("/v1") if anthropic else url,
+            api="anthropic-messages" if anthropic else "openai-responses",
+            apiKey="$" + token, authHeader=True,
+            models=[dict(id=i, input=["text", "image"]) for i in ids])
+    path = root / "models.json"
+    with (root / ".models.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not generated and not path.exists():
+            return
+        raw = path.read_text() if path.exists() else "{}"
+        config = json.loads(raw)
+        providers = config.setdefault("providers", {})
+        for name, token in (("anthropic", "ANTHROPIC_AUTH_TOKEN"), ("openai", "CATHOUSE_CODEX_KEY")):
+            key = "cathouse-" + name
+            if key in providers and providers[key].get("apiKey") != "$" + token:
+                continue
+            if key in generated:
+                providers[key] = generated[key]
+            else:
+                providers.pop(key, None)
+        if config != json.loads(raw):
+            with tempfile.NamedTemporaryFile("w", dir=root, delete=False) as f:
+                json.dump(config, f, indent=2)
+            os.replace(f.name, path)
+
+
+args = sys.argv[1:]
+root = home / agent
+if agent == "pi":
+    env["PI_CODING_AGENT_DIR"] = str(root)
+    if args != ["--version"]:
+        pi_models(root)
+    node, entry = (here / "pi-node", (here / "pi-real").resolve()) if local else ("node", env["CATHOUSE_PI_ENTRY"])
+    os.execvp(node, [node, entry, *args])
+
+for field in ("DATA", "CONFIG", "CACHE"):
+    env["XDG_" + field + "_HOME"] = str(root / field.lower())
+# PTY sockets and daemon registrations belong to this machine alone.
+env["XDG_STATE_HOME"] = str(root / "state" / ("inventory" if local else os.uname().nodename))
+if args != ["--version"]:
+    config = json.loads(env.get("OPENCODE_CONFIG_CONTENT") or "{}")
+    for provider, url, token, ids in gateways():
+        config.setdefault("providers", {}).setdefault("cathouse-" + provider, dict(
+            name="cathouse " + provider, package="@ai-sdk/" + provider, env=[token],
+            settings=dict(baseURL=url), models={i: dict(name=i, capabilities=dict(input=["text", "image"])) for i in ids},
+            headers={"Authorization": "Bearer {env:" + token + "}"}))
+    env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
+    # A shared background service registration would point at another room's loopback.
+    if args[:1] != ["serve"] and "--standalone" not in args:
+        args.append("--standalone")
+real = here / "opencode-real"
+os.execv(real, [real, *args])

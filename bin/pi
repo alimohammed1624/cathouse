@@ -1,0 +1,48 @@
+#!/usr/bin/python3 -I
+"""T3 launches one Pi RPC process per thread, plus short-lived inventory probes."""
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+here = Path(__file__).resolve().parent
+args = sys.argv[1:]
+thread = os.getenv("T3CODE_THREAD_ID")
+home = Path(os.getenv("CATHOUSE_T3_HOME", Path.home() / ".t3-cathouse"))
+if not thread and "--fork" in args:
+    # Background compaction and handoff copies omit the thread ID.
+    with sqlite3.connect((home / "userdata/statev2.sqlite").as_uri() + "?mode=ro", uri=True) as db:
+        rows = db.execute("""select thread_id from orchestration_v2_projection_threads
+            where json_extract(payload_json,'$.worktreePath')=? and deleted_at is null and archived_at is null""",
+                          (os.getcwd(),)).fetchall()
+    if len(rows) == 1:
+        thread = os.environ["T3CODE_THREAD_ID"] = rows[0][0]
+if thread:
+    # T3 terminates the process group on close. Clean up the copied snapshot too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    # T3's permission hook and suggestion snapshots start outside the worktree.
+    with tempfile.TemporaryDirectory(dir=home / "pi") as tmp:
+        for index, arg in enumerate(args):
+            if arg == os.getenv("T3_PI_MCP_EXTENSION_PATH"):
+                args[index] = os.environ["T3_PI_MCP_EXTENSION_PATH"] = shutil.copy(arg, tmp)
+            elif arg.startswith(("/tmp/t3-pi-suggestion-", "/tmp/t3-pi-compaction-")):
+                args[index] = tmp if Path(arg).is_dir() else shutil.copy(arg, tmp)
+        sys.exit(subprocess.call([here / "cathouse", "exec", thread, os.getcwd(), "/usr/local/bin/pi", *args]))
+
+cmd = [here / "agent", "pi"]
+if args == ["--version"] or args[:2] == ["auth", "check"]:
+    os.execv(cmd[0], [*cmd, *args])
+if args[:3] != ["--mode", "rpc", "--no-session"]:
+    sys.exit("cathouse: missing Pi thread id")
+# An ephemeral RPC probe has no thread. Only forward inventory requests.
+with subprocess.Popen([*cmd, *args, "--no-tools", "--no-extensions", "--no-approve"], stdin=subprocess.PIPE) as proc:
+    for line in sys.stdin.buffer:
+        if json.loads(line)["type"] not in ("get_state", "get_available_models", "get_commands"):
+            sys.exit("cathouse: missing Pi thread id")
+        proc.stdin.write(line)
+        proc.stdin.flush()

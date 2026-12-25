@@ -1,0 +1,203 @@
+#!/usr/bin/python3 -I
+"""T3 shares one OpenCode 2 HTTP connection. Each worktree gets a separate server."""
+import base64
+import hmac
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+from urllib.parse import parse_qs, urlsplit
+
+HERE = Path(__file__).resolve().parent
+HOME = Path(os.getenv("CATHOUSE_T3_HOME", Path.home() / ".t3-cathouse"))
+RUN = Path(os.getenv("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "cathouse"
+if sys.argv[1:] == ["--version"]:
+    os.execv(HERE / "agent", ["agent", "opencode", "--version"])
+if sys.argv[1:2] != ["serve"] or not os.getenv("OPENCODE_PASSWORD"):
+    sys.exit("cathouse: T3 requires OpenCode 2 and a server password")
+AUTH = "Basic " + base64.b64encode(("opencode:" + os.environ["OPENCODE_PASSWORD"]).encode()).decode()
+rooms = {}
+lock = threading.Lock()
+listeners = set()
+
+
+def one(db, sql, value):
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+        rows = conn.execute(sql, (value,)).fetchall()
+    if len(rows) != 1:
+        raise ValueError("missing or ambiguous chat worktree")
+    return rows[0][0]
+
+
+def owner(path, query, body):
+    # After session creation, most calls carry only the native session ID.
+    directory = query.get("location[directory]", [None])[0]
+    if body:
+        directory = json.loads(body).get("location", {}).get("directory", directory)
+    session = re.match(r"/api/(?:experimental/)?session/([^/]+)", path)
+    sid = session[1] if session else query.get("sessionID", [None])[0]
+    db = HOME / "opencode/data/opencode/opencode.db"
+    if job := re.match(r"/api/experimental/job/([^/]+)/", path):
+        sid = one(db, "select distinct session_id from job where id=?", job[1])
+    if sid:
+        directory = one(db, "select directory from session_v2 where id=?", sid)
+    if not directory:
+        raise ValueError("missing OpenCode directory")
+    thread = one(HOME / "userdata/statev2.sqlite", """
+        select thread_id from orchestration_v2_projection_threads
+        where json_extract(payload_json,'$.worktreePath')=? and deleted_at is null and archived_at is null
+        and json_extract(payload_json,'$.lineage.parentThreadId') is null""", directory)
+    return thread, directory
+
+
+class GuestConnection(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect(self.host)
+
+
+class Server:
+    def __init__(self, thread, cwd):
+        self.thread = thread
+        self.lock = threading.Lock()
+        self.process = None
+        if thread:
+            name = subprocess.check_output([HERE / "cathouse", "name", thread], text=True).strip()
+            self.socket = str(RUN / (name + ".sock"))
+            self.cmd = [HERE / "cathouse", "exec", thread, cwd, "/usr/local/bin/opencode"]
+        else:
+            self.cmd = [HERE / "agent", "opencode"]
+
+    def connection(self):
+        return GuestConnection(self.socket) if self.thread else http.client.HTTPConnection("127.0.0.1", self.port)
+
+    def alive(self):
+        return self.process and self.process.poll() is None
+
+    def start(self):
+        with self.lock:
+            if self.alive():
+                return
+            # --stdio closes the server on EOF, including when T3 kills this router.
+            proc = subprocess.Popen([*self.cmd, "serve", "--stdio", "--hostname=127.0.0.1",
+                                     "--port=49491" if self.thread else "--port=0"],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=HOME,
+                                    env={**os.environ, "T3CODE_THREAD_ID": self.thread or ""})
+            try:
+                self.port = urlsplit(json.loads(proc.stdout.readline())["url"]).port
+                if self.thread:
+                    stream = self.connection()
+                    stream.request("GET", "/api/event", headers={"Authorization": AUTH})
+                    response = stream.getresponse()
+                    if response.status != 200:
+                        raise RuntimeError("OpenCode event subscription failed")
+                    threading.Thread(target=self.events, args=(proc, response), daemon=True).start()
+                self.process = proc
+            except Exception:
+                proc.stdin.close()
+                raise
+
+    def events(self, proc, response):
+        # Keep complete SSE frames together when two rooms are talking at once.
+        try:
+            frame = bytearray()
+            for line in response:
+                frame.extend(line)
+                if line.strip():
+                    continue
+                for client in listeners.copy():
+                    client.put(bytes(frame))
+                frame.clear()
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            proc.stdin.close()
+            proc.wait()
+
+    def request(self, method, path, body):
+        self.start()
+        conn = self.connection()
+        conn.request(method, path, body or None, {"Authorization": AUTH, "Content-Type": "application/json"})
+        response = conn.getresponse()
+        return response.status, response.getheader("Content-Type"), response.read()
+
+
+inventory = Server(None, None)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def subscribe(self):
+        client = queue.Queue()
+        listeners.add(client)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            while True:
+                try:
+                    self.wfile.write(client.get(timeout=10))
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+        except OSError:
+            pass
+        finally:
+            listeners.discard(client)
+
+    def route(self):
+        if not hmac.compare_digest(self.headers.get("Authorization", ""), AUTH):
+            return self.send_error(401)
+        url = urlsplit(self.path)
+        path = url.path
+        get = self.command == "GET"
+        if get and path == "/api/event":
+            return self.subscribe()
+        try:
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if get and path in ("/api/info", "/api/model", "/api/provider", "/api/experimental/usage/limits"):
+                # Never tell the host probe to load project config or plugins.
+                status, kind, data = inventory.request("GET", path, b"")
+            elif get and path == "/api/session/active":
+                active = {}
+                for room in rooms.copy().values():
+                    if room.alive():
+                        active.update(json.loads(room.request("GET", path, b"")[2])["data"])
+                status, kind, data = 200, "application/json", json.dumps({"data": active}).encode()
+            else:
+                thread, cwd = owner(path, parse_qs(url.query), body)
+                with lock:
+                    if thread not in rooms:
+                        rooms[thread] = Server(thread, cwd)
+                room = rooms[thread]
+                # T3 drops MCP registrations on idle release. A dead server has none left.
+                if self.command == "DELETE" and path.startswith("/api/experimental/mcp/") and not room.alive():
+                    status, kind, data = 204, None, b""
+                else:
+                    status, kind, data = room.request(self.command, self.path, body)
+        except Exception as error:
+            print("cathouse: OpenCode", self.command, path, type(error).__name__, file=sys.stderr)
+            status, kind = 502, "application/json"
+            data = b'{"message":"cathouse: OpenCode needs a working chat container and a separate worktree"}'
+        self.send_response(status)
+        self.send_header("Content-Type", kind or "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = route
+
+
+port = int(next(arg.split("=")[1] for arg in sys.argv if arg.startswith("--port=")))
+with ThreadingHTTPServer(("127.0.0.1", port), Handler) as router:
+    print(f"server listening on http://127.0.0.1:{router.server_port}", flush=True)
+    router.serve_forever()

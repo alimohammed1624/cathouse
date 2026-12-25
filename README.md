@@ -24,7 +24,7 @@
 <p align="center">
   <img alt="Status: early prototype" src="https://img.shields.io/badge/status-early%20prototype-e0a800?style=flat-square">
   <img alt="Platforms: macOS and Ubuntu" src="https://img.shields.io/badge/platform-macOS%20%7C%20Ubuntu-informational?style=flat-square">
-  <img alt="Agents: Claude Code and Codex" src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex-8a5cf6?style=flat-square">
+  <img alt="Agents: Claude Code, Codex, Pi and OpenCode" src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex%20%7C%20Pi%20%7C%20OpenCode-8a5cf6?style=flat-square">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3d7b46?style=flat-square"></a>
 </p>
 
@@ -53,7 +53,8 @@ gives each one its own disposable Linux container.
 ## Install
 
 You need a Mac with [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) or an
-Ubuntu computer, and [Claude Code](https://code.claude.com/docs) or [Codex](https://github.com/openai/codex).
+Ubuntu computer, and [Claude Code](https://code.claude.com/docs), [Codex](https://github.com/openai/codex),
+[Pi](https://pi.dev) or [OpenCode 2](https://opencode.ai). Run the installer again if you add one later.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/alimohammed1624/cathouse/main/install.sh | sh
@@ -140,7 +141,12 @@ incus list '^cathouse-' -c n -f csv | xargs -r -n1 incus delete -f
 cathouse hookup ~/code/my-app claude
 ```
 
-Swap `claude` for `codex` or any other command. Leave it out and you get a shell.
+Swap `claude` for `codex`, `pi`, `opencode` or any other command. Leave it out and you get a shell.
+
+Pi and OpenCode use your API keys or gateway. For a gateway, pick a `cathouse-anthropic` or
+`cathouse-openai` model. Claude and ChatGPT plan sign-ins stay with their own agents. To sign in
+separately, use Pi's `/login` in a room or run `cathouse hookup ~/code/my-app opencode auth login`.
+Settings and history stay in `~/.t3-cathouse/pi` and `~/.t3-cathouse/opencode`.
 
 A folder always gets the same container. To run several agents on one project, give each its own Git
 worktree. The other commands take a session name from `cathouse lineup`:
@@ -226,11 +232,11 @@ Archive a chat and its container goes, but the chat stays. Delete it and its his
   gets the next free number, so go by what the app shows rather than what the agent says.
 - Each chat needs its own worktree, which is the default. A chat set to use the project's current
   checkout is refused.
-- Use the Claude and Codex providers the installer sets up. Ones you add yourself can bypass cathouse.
+- Use the providers the installer sets up. Ones you add yourself can bypass cathouse.
 - Push from the app's Git menu. The file viewer, Git actions and browser run outside the containers.
 - Codex chats don't get automatic titles.
-- Cleanup reads T3 Code's internal database, and Codex support relies on how T3 Code and Codex talk to
-  each other. An update to either could break them.
+- Cleanup reads T3 Code's internal database, and the wrappers rely on how T3 Code talks to each
+  agent. An update could break them. OpenCode 1.x uses a different protocol and isn't supported.
 - cathouse is unofficial and not affiliated with T3 Code. Report cathouse problems here, not upstream.
 
 </details>
@@ -250,6 +256,9 @@ agent there. Apps connect through small wrappers that send each session's work i
 | `bin/cathouse` | Creates, starts, stops and removes containers, and runs things in them. |
 | `bin/claude` | T3 Code runs this as Claude. It starts the real one inside the chat's container. |
 | `bin/codex` | T3 Code shares one Codex connection between chats. This routes each chat to its own Codex, inside its container. |
+| `bin/pi` | Runs Pi and T3 Code's permission checks in the chat's container. |
+| `bin/opencode` | Routes T3 Code's requests and events to one OpenCode 2 server per chat. |
+| `bin/agent` | Gives Pi and OpenCode their settings, history and gateway models. |
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
 | `bin/cathouse-ui`, `ui/` | The front desk page. |
 | `bin/cathouse-ports` | Makes dev servers inside containers show up in T3 Code, under the right chat. |
@@ -273,11 +282,11 @@ your computer.
 
 <br>
 
-`test/e2e.sh` runs real T3 Code, Claude Code and Codex against a stand-in model. It creates and
-deletes containers, so use a disposable machine with both agents pointed at `test/mock_model.py`.
+`test/e2e.sh` runs real T3 Code and Claude Code, plus Codex, Pi and OpenCode if installed. It creates and
+deletes containers, so use a disposable machine with both gateways pointed at `test/mock_model.py`.
 
-Tested with T3 Code 0.1.17, Claude Code 2.1.358, Codex 0.180.0 and Incus 6.0.5, on Ubuntu 26.04.
-All checks also pass on an M1 MacBook Air with 8 GB of memory, macOS 27.3 and Docker Desktop.
+Tested with T3 Code 0.1.17, Claude Code 2.1.358, Codex 0.180.0, Pi 1.11.0, OpenCode 2.6.7 and Incus 6.0.5, on Ubuntu 26.04.
+The Claude and Codex checks also pass on an M1 MacBook Air with 8 GB of memory, macOS 27.3 and Docker Desktop.
 In a load test with the stand-in model, a 128 GB computer ran 78 sessions at once inside a virtual machine.
 
 </details>

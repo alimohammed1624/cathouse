@@ -91,7 +91,7 @@ get_source() {
 
 # On a Mac, everything runs in one Docker container called cathouse, and this script runs again inside it.
 mac() {
-  PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"; export PATH
+  PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.pi/agent/bin"; export PATH
   export DOCKER_CLI_HINTS=false
   user=$(id -un)
   have docker || die "Docker isn't installed. Get Docker Desktop from https://docs.docker.com/desktop/setup/install/mac-install/"
@@ -121,7 +121,10 @@ mac() {
   until docker exec -u "$user" -e XDG_RUNTIME_DIR="/run/user/$(id -u)" cathouse systemctl --user list-units >/dev/null 2>&1; do
     tries=$((tries + 1)); [ "$tries" -lt 40 ] || die "the container didn't start. See:  docker logs cathouse"; sleep 1
   done
-  agents=; ! have codex || agents=codex; { have claude || [ -z "$agents" ]; } && agents="$agents claude"; ! have t3 || agents="$agents t3"
+  agents=
+  for agent in claude codex pi opencode; do ! have "$agent" || agents="$agents $agent"; done
+  [ -n "$agents" ] || agents=claude
+  ! have t3 || agents="$agents t3"
   tar -C "$src" -cf - bin shell ui setup.sh install.sh | docker exec -i cathouse sh -c 'rm -rf /opt/cathouse; mkdir /opt/cathouse; tar -C /opt/cathouse -xf -; chmod -R a+rX /opt/cathouse'
   has_tty && [ "${CATHOUSE_YES:-0}" != 1 ] && tty=-it || tty=-i
   if [ "$tty" = -it ]; then exec 3</dev/tty; else exec 3</dev/null; fi
@@ -132,6 +135,18 @@ mac() {
   case ":$PATH_BEFORE:" in *":$HOME/.local/bin:"*) ;; *) say "Add ~/.local/bin to your PATH to use the cathouse command." ;; esac
 }
 
+# A standalone Node also works in an existing session without Ubuntu's libnode packages.
+pi_node() {
+  dir=$HOME/.local/share/cathouse/node
+  if [ ! -x "$dir/bin/node" ]; then
+    case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; *) die "Pi needs Node on this architecture." ;; esac
+    node_url=https://nodejs.org/dist/latest-v24.x
+    file=$(curl -fsSL "$node_url/SHASUMS256.txt" | awk "/linux-$arch.tar.gz\$/ {print \$2}")
+    mkdir -p "$dir" && curl -fsSL "$node_url/$file" | tar -xz -C "$dir" --strip-components=1 || die "couldn't install Node for Pi."
+  fi
+  PATH="$dir/bin:$PATH"; export PATH
+}
+
 # Inside the Mac's container: Linux versions of the agents the Mac has.
 linux_agents() {
   for agent in $CATHOUSE_AGENTS; do
@@ -139,6 +154,8 @@ linux_agents() {
     say "Installing $agent for Linux..."
     case $agent in
       claude) curl -fsSL https://claude.ai/install.sh | bash >/dev/null 2>&1 ;;
+      pi) pi_node && npm install -g --prefix "$HOME/.local" --ignore-scripts @earendil-works/pi-coding-agent ;;
+      opencode) curl -fsSL https://opencode.ai/install | bash -s -- --no-modify-path && have opencode ;;
       t3) curl -fsSL https://t3.codes/install.sh | sh >/dev/null 2>&1 ;;
       codex) mkdir -p "$HOME/.local/bin"; a=codex-$(uname -m)-unknown-linux-musl
         curl -fsSL "https://github.com/openai/codex/releases/latest/download/$a.tar.gz" | tar -xzf - -C "$HOME/.local/bin" && mv "$HOME/.local/bin/$a" "$HOME/.local/bin/codex" ;;
@@ -151,10 +168,10 @@ main() {
   [ "$(uname -s)" != Darwin ] || { mac; return; }
   [ "$(uname -s)" = Linux ] && have apt-get && have systemctl || die "this needs a Mac, or Ubuntu or Debian with systemd."
   [ "$(id -u)" != 0 ] || die "run this as your normal user. It asks for sudo when it needs it."
-  PATH="$HOME/.local/bin:$PATH"; export PATH
+  PATH="$HOME/.local/bin:$PATH:$HOME/.opencode/bin:$HOME/.pi/agent/bin"; export PATH
   [ -z "${CATHOUSE_ON_MAC:-}" ] || linux_agents
   t3=${CATHOUSE_T3:-$HOME/.local/bin/t3}
-  have claude || have codex || die "install Claude Code or Codex first. For Claude Code:  curl -fsSL https://claude.ai/install.sh | bash"
+  have claude || have codex || have pi || have opencode || die "install Claude Code, Codex, Pi or OpenCode first."
   if [ -x "$t3" ]; then
     version=$("$t3" --version </dev/null | sed 's/[^0-9.]//g; s/^3//')
     [ "$(printf '%s\n' "$MIN_T3" "$version" | sort -V | head -n 1)" = "$MIN_T3" ] || die "T3 Code $version is too old; cathouse needs $MIN_T3 or newer. Run:  t3 update"
@@ -186,6 +203,7 @@ main() {
   fi
 
   get_source
+  if have pi && { ! have node || ldd "$(command -v node)" 2>/dev/null | grep -q libnode; }; then pi_node; fi
   CATHOUSE_T3=$t3 bash "$src/setup.sh" </dev/null
 
   env=$HOME/.config/cathouse/env
@@ -193,29 +211,32 @@ main() {
     say "How should agents reach their models?"
     [ -n "${CATHOUSE_ON_MAC:-}" ] || echo "  You can change this later in $env."
     echo "  Containers can read what you enter here, so use keys you can revoke."
-    if have claude; then
-      echo; echo "Claude:  1) Claude plan   2) Anthropic API key   3) your own gateway, such as CLIProxyAPI   Enter) skip"
+    if have claude || have pi || have opencode; then
+      plan=; ! have claude || plan="1) Claude plan   "
+      echo; echo "Anthropic:  ${plan}2) Anthropic API key   3) your own gateway, such as CLIProxyAPI   Enter) skip"
       ask "Choose: "
       case $REPLY in
-        1) echo "Run  claude setup-token  in another terminal, then paste the token here."
+        1) have claude || die "The Claude plan needs Claude Code."; echo "Run  claude setup-token  in another terminal, then paste the token here."
            secret "Token: "; save CLAUDE_CODE_OAUTH_TOKEN "$REPLY" ;;
         2) secret "API key: "; save ANTHROPIC_API_KEY "$REPLY" ;;
         3) gateway; save ANTHROPIC_BASE_URL "$url"; save ANTHROPIC_AUTH_TOKEN "$key" ;;
       esac
     fi
-    if have codex; then
-      echo; echo "Codex:   1) ChatGPT plan   2) OpenAI API key   3) your own gateway, such as CLIProxyAPI   Enter) skip"
+    if have codex || have pi || have opencode; then
+      plan=; ! have codex || plan="1) ChatGPT plan   "
+      echo; echo "OpenAI:  ${plan}2) OpenAI API key   3) your own gateway, such as CLIProxyAPI   Enter) skip"
       ask "Choose: "
       case $REPLY in
-        1) mkdir -p "$HOME/.local/share/cathouse/login"   # an empty folder, as whatever is there gets shared
+        1) have codex || die "The ChatGPT plan needs Codex."; mkdir -p "$HOME/.local/share/cathouse/login"   # an empty folder, as whatever is there gets shared
            "$HOME/.local/bin/cathouse" run "$HOME/.local/share/cathouse/login" codex login --device-auth </dev/tty || say "Codex sign-in didn't finish. Try again with:  cathouse run <folder> codex login --device-auth" ;;
         2) secret "API key: "; save CATHOUSE_CODEX_KEY "$REPLY"; [ -z "$REPLY" ] || save CATHOUSE_CODEX_URL https://api.openai.com/v1 ;;
         3) [ -n "${url:-}" ] || gateway; [ -z "$url" ] || save CATHOUSE_CODEX_URL "$url/v1"; save CATHOUSE_CODEX_KEY "$key" ;;
       esac
     fi
   fi
+  for agent in claude codex pi opencode; do ! have "$agent" || break; done
   if [ ! -x "$t3" ]; then
-    echo; say "Open for business. Try:  cathouse hookup ~/some/project claude"
+    echo; say "Open for business. Try:  cathouse hookup ~/some/project $agent"
     say "Prefer a page to a terminal? Run:  cathouse ui"; return
   fi
   systemctl --user restart cathouse
@@ -227,7 +248,7 @@ main() {
   echo
   say "Open for business. In T3 Code, go to Settings > Environments > Add environment and paste:"
   echo "  $link"
-  say "The link works for an hour. From the terminal, try:  cathouse hookup ~/some/project claude"
+  say "The link works for an hour. From the terminal, try:  cathouse hookup ~/some/project $agent"
   say "For sessions, settings and sign-in, run:  cathouse ui"
   [ -n "${CATHOUSE_ON_MAC:-}" ] || say "T3 Code on another device? Run:  $t3 pair --base-dir $home --tailscale --tailscale-serve-port 8443"
 }
