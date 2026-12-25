@@ -46,6 +46,7 @@ LIMITS = [
     ("running", "CATHOUSE_MAX_RUNNING", 3, 1024, ""),
     ("idle", "CATHOUSE_IDLE", 30, 525600, ""),
 ]
+COMPUTER = dict(cpus=os.cpu_count(), memory=round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30))
 LIMIT_KEYS = tuple(row[1] for row in LIMITS)
 changes = threading.Lock()
 SALT = secrets.token_bytes(32)
@@ -229,7 +230,7 @@ def status():
     env = settings()
     rooms = sessions()
     return dict(sessions=rooms, storage=storage() if rooms is not None else None,
-                cleanup=active("cathouse-clean.timer"), models=model_status(env), limits=limit_status(env),
+                cleanup=active("cathouse-clean.timer"), models=model_status(env), limits=limit_status(env), computer=COMPUTER,
                 limitsRev=revision(env, LIMIT_KEYS),
                 t3=dict(server=active("cathouse.service"), ports=active("cathouse-ports.service"))
                 if has_t3() else None)
@@ -314,6 +315,11 @@ def sign_in(provider, attempt, rev, report):
         run(CLI, "rm", f"folder:{LOGIN_DIR / provider}", timeout=60)
 
 
+def tidy(provider):
+    with one_at_a_time[provider]:
+        run(CLI, "rm", f"folder:{LOGIN_DIR / provider}", timeout=60)
+
+
 def login(data):
     provider, step = data.get("provider"), data.get("step")
     if not isinstance(provider, str) or provider not in LOGINS:
@@ -355,7 +361,11 @@ def command(*args, timeout=150):
         raise Problem("That took too long. Check that Incus is responding.")
     if r.returncode:
         text = r.stderr.decode(errors="replace")
-        why = next((message for part, message in FAILURES if part in text), "Check that Incus is running.")
+        why = next((message for part, message in FAILURES if part in text), None)
+        if not why and sessions() is None:
+            why = "Incus isn’t responding. Restarting this computer usually fixes that."
+        why = why or {"turnon": "Its container couldn’t start. Getting a fresh container may fix it.",
+                      "roundtwo": "A new container couldn’t start."}.get(args[0], "Incus couldn’t do it. Try again in a moment.")
         kept = " The old container was kept, with everything in it." if "old one was kept" in text else ""
         raise Problem("That didn’t work. " + why + kept)
     return r.stdout.decode(errors="replace")
@@ -411,9 +421,15 @@ def action(data):
             raise Conflict("That session was removed since you opened this page.")
         if room["id"] != data.get("id"):   # never touch a newer container than the one the user saw
             raise Conflict("That session got a fresh container since you opened this page. Check it, then try again.")
-        command(cmd, name, *extra)
-        on = {r["name"] for r in sessions() or [] if r["state"] == "running"}
-        return {"stopped": [r["name"] for r in rooms if r["state"] == "running" and r["name"] not in on | {name}]}
+        def displaced():
+            on = {r["name"] for r in sessions() or rooms if r["state"] == "running"}
+            return [r["name"] for r in rooms if r["state"] == "running" and r["name"] not in on | {name}]
+        try:
+            command(cmd, name, *extra)
+        except Problem as error:
+            error.stopped = displaced()
+            raise
+        return {"stopped": displaced()}
     else:
         raise Problem("Unknown action.")
     return {}
@@ -525,7 +541,7 @@ class Handler(BaseHTTPRequestHandler):
         except Conflict as error:
             self.reply(409, {"error": str(error), "conflict": True})
         except Problem as error:
-            self.reply(400, {"error": str(error)})
+            self.reply(400, {"error": str(error), "stopped": getattr(error, "stopped", [])})
         except (ValueError, RecursionError):
             self.send_error(400)
         except (ConnectionError, TimeoutError):
@@ -555,6 +571,9 @@ def serve():
         # Only print the link while this server holds its file open and locked.
         with LOGIN.open() as f:
             fcntl.flock(f, fcntl.LOCK_EX)
+            for provider in LOGINS:   # sign-ins that a restart interrupted
+                if (LOGIN_DIR / provider).exists():
+                    threading.Thread(target=tidy, args=(provider,), daemon=True).start()
             server.serve_forever()
 
 

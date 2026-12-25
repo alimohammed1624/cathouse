@@ -208,7 +208,7 @@ start() { # thread-id cwd
     if [ "$(status_of "$n")" != RUNNING ]; then
       exec 8>"$RUN/start.lock"; flock 8
       make_room || exit 1
-      q start "$n" 2>/dev/null || { sleep 3; q start "$n"; } || exit 1   # Incus may still be starting after a reboot
+      q start "$n" 2>/dev/null || { sleep 3; q start "$n"; } || { q stop -f "$n" 2>/dev/null; exit 1; }   # Incus may still be starting after a reboot
       networked "$n" || exit 1
     fi
   ) || return 1

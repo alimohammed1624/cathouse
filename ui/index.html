@@ -163,6 +163,7 @@ dialog::backdrop{background:#150b1599}
 dialog h2{font-size:27px;overflow-wrap:anywhere}
 dialog p{margin:16px 0}
 dialog .save{margin-top:20px;justify-content:flex-end}
+dialog .icon{flex:none}dialog h2{min-width:0;overflow-wrap:anywhere}
 dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-top:14px;padding:12px}
 #notice:not(:empty){position:fixed;z-index:3;bottom:20px;left:50%;transform:translateX(-50%);width:max-content;max-width:90%;background:var(--ink);color:var(--card);padding:13px 22px;border-radius:12px;box-shadow:0 4px 16px #0003}
 #alert:not(:empty){margin-bottom:18px;padding:14px 18px;background:var(--wash);border:1px solid var(--accent);border-radius:12px}
@@ -322,7 +323,7 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
 <label>Running at once<input type="number" name="running" min="1" max="1024" required></label>
 <label>Idle minutes<input type="number" name="idle" min="1" max="525600" required></label>
 </div>
-<p class="help">CPU, memory and disk apply to new or fresh containers. At the running limit, starting a session stops the longest-idle one. The idle limit applies at the next cleanup.<span class="t3note" hidden> Restart T3 Code to update its limits.</span></p>
+<p class="help"><span id="computer"></span>CPU, memory and disk apply to new or fresh containers. At the running limit, starting a session stops the longest-idle one. The idle limit applies at the next cleanup.<span class="t3note" hidden> Restart T3 Code to update its limits.</span></p>
 <p class="problem" role="alert"></p><div class="save"><button class="solid" disabled>Save limits</button></div>
 </form>
 </section>
@@ -378,7 +379,7 @@ let noticeTimer
 function notify(text,permanent=false) {
   clearTimeout(noticeTimer)
   $('#notice').textContent=text
-  if (!permanent) noticeTimer=setTimeout(()=>$('#notice').textContent='',4200)
+  if (!permanent) noticeTimer=setTimeout(()=>$('#notice').textContent='',Math.max(4200,text.length*110))
 }
 function error(message,form) {
   notify('')
@@ -396,7 +397,7 @@ async function api(path,data) {
     response=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
     value=await response.json()
   } catch {throw Object.assign(Error('Can’t reach the front desk. If cathouse is still running, refresh to try again.'),{lost:true})}
-  if(!response.ok) throw Object.assign(Error(value.error || 'Request failed. Please refresh.'),{conflict:value.conflict})
+  if(!response.ok) throw Object.assign(Error(value.error || 'Request failed. Please refresh.'),{conflict:value.conflict,stopped:value.stopped})
   return value
 }
 let busy=false, state
@@ -419,6 +420,7 @@ async function task(progress,work,form) {
       $('#metrics').textContent='Service status unavailable.'
       $$('.current').forEach(el=>el.textContent='Unavailable')
     }
+    if(e.stopped?.length) e.message+=` ${names(e.stopped)} had already been stopped to make room.`
     if(state) {   // show what's really there now
       try {
         await reload()
@@ -468,6 +470,7 @@ async function reload() {
     }
   }
   renderOthers(next.models)
+  $('#computer').textContent=`This computer has ${next.computer.cpus} CPUs and ${next.computer.memory} GiB of memory. `
   const limits=$('#limitForm')
   if(!limits.dataset.dirty) {
     for(const [name,value] of Object.entries(next.limits)) limits.elements[name].value=limits.elements[name].defaultValue=value
@@ -490,8 +493,10 @@ async function quiet() {
 }
 setInterval(quiet,15000)
 document.addEventListener('visibilitychange',quiet)
+const doing={turnon:'Starting the session…',pullout:'Stopping the session…',roundtwo:'Getting a fresh container…',
+  kickout:'Removing the session…',changethesheets:'Cleaning up…',restart:'Restarting T3 Code…',model:'Saving…',limits:'Saving…'}
 function action(data,message,done,form) {
-  return task('Working…',async()=>{
+  return task(doing[data.action]||'Working…',async()=>{
     const result=await api('action',data)
     if(done) done(result)
     await reload()
@@ -500,13 +505,14 @@ function action(data,message,done,form) {
 }
 $('#refresh').onclick=()=>task('Refreshing…',reload)
 $('#clean').onclick=()=>confirmAction('Run cleanup?',
-  'Idle sessions will stop. Containers for deleted or archived T3 Code chats may be removed, including their packages, databases and files outside the project. Project files and shared agent history stay.',
+  'Idle sessions will stop.'+(state.t3?' Containers for deleted or archived T3 Code chats may be removed, including their packages, databases and files outside the project. Project files and shared agent history stay.':' Nothing is deleted.'),
   'Run cleanup',()=>action({action:'changethesheets'},r=>`Cleanup complete. Sessions stopped or removed: ${r.count}.`))
 
 const text = s => {const el=document.createElement('i'); el.textContent=s; return el.innerHTML}
 // The folder name is enough, unless two sessions share it.
 const label = r => state.sessions.filter(s=>s.project===r.project).length>1 ? `${r.project} (${r.path}, ${r.name})` : r.project
-const made = message => ({stopped}) => message+(stopped?.length?` ${state.sessions.filter(r=>stopped.includes(r.name)).map(label).join(' and ')} stopped to make room.`:'')
+const names = ids => state.sessions.filter(r=>ids.includes(r.name)).map(label).join(' and ')
+const made = message => ({stopped}) => message+(stopped?.length?` ${names(stopped)} stopped to make room.`:'')
 function fob(n) {
   return `<svg class="fob" viewBox="0 0 34 48" aria-hidden="true">
     <path d="M17 2Q24 2 32 18v12Q24 46 17 46T2 30V18Q10 2 17 2Z" fill="var(--tag)" stroke="currentColor"/>
@@ -556,7 +562,8 @@ function renderSessions(rooms,t3) {
       for(const fresh of [true,false]) {
         const verb=fresh?'Get a fresh container':'Remove session'
         $(fresh?'#fresh':'#remove').onclick=()=>confirmAction(verb+' for '+r.project+'?',
-          `<span class="which"><b>${text(r.path)}</b><code>${r.name}</code></span>`+(fresh?'The current container is deleted once a new one is running.':'This deletes the session’s container.')+
+          `<span class="which"><b>${text(r.path)}</b><code>${r.name}</code></span>`+(fresh?'The current container is deleted once a new one is running.'+
+            (!on&&state.sessions.filter(s=>s.state==='running').length>=state.limits.running?' You’re at the running limit, so the longest-idle session will be stopped.':''):'This deletes the session’s container.')+
           ' Running processes stop. Installed packages, databases and files outside the project are lost. Project files and shared agent history stay.',
           verb,()=>action({action:fresh?'roundtwo':'kickout',name:r.name,id:r.id},made(fresh?'Fresh container started.':'Session removed.')))
       }
@@ -707,10 +714,10 @@ for(const form of $$('.provider')) {
       paste.onkeydown=e=>{if(e.key==='Enter') {e.preventDefault(); send()}}
     })
     const stop=box.querySelector('.cancel')
-    if(stop) stop.onclick=()=>step('cancel').then(show,e=>error(e.message,form))
+    if(stop) stop.onclick=()=>{form.querySelector('.problem').textContent=''; return step('cancel').then(show,e=>error(e.message,form))}
     if(signing) timer=setTimeout(watch,1500)
   }
-  const watch=()=>api('login/'+form.id).then(show,()=>{timer=setTimeout(watch,3000)})
+  const watch=()=>api('login/'+form.id).then(show,e=>e.lost?timer=setTimeout(watch,3000):show({state:'idle'}))
   login.onclick=()=>{
     active=true
     task('Starting sign-in…',async()=>{show(await step('start',{rev:form.dataset.rev})); return ''},form)
