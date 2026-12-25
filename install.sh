@@ -25,27 +25,29 @@ if [ ! -f "$ENVFILE" ]; then
 # Limits for each container.
 CHATBOX_CPU=2
 CHATBOX_MEM=2GiB
+CHATBOX_DISK=10GiB
+# Containers running at once. At the limit, the longest-idle one is stopped to make room.
+CHATBOX_MAX_RUNNING=3
 # Seconds without activity before a container is stopped.
 CHATBOX_IDLE=1800
 E
 )
 fi
 
-if ! incus info base </dev/null >/dev/null 2>&1; then
+if ! incus info t3chat-base </dev/null >/dev/null 2>&1; then
   echo "Building the base container..."
-  incus launch "$IMAGE" base -c security.nesting=true </dev/null >/dev/null
-  trap 'echo "Base container failed; removing it." >&2; incus delete -f base </dev/null' ERR
-  for _ in $(seq 1 60); do incus exec base -- getent hosts archive.ubuntu.com </dev/null >/dev/null 2>&1 && break; sleep 1; done
-  incus exec base --env U="$(id -un)" --env N="$(id -u)" --env H="$HOME" --env DEBIAN_FRONTEND=noninteractive -- bash -ec '
+  incus launch "$IMAGE" t3chat-base -c security.nesting=true -c boot.autostart=false </dev/null >/dev/null
+  trap 'echo "Base container failed; removing it." >&2; incus delete -f t3chat-base </dev/null' ERR
+  for _ in $(seq 1 60); do incus exec t3chat-base -- getent hosts archive.ubuntu.com </dev/null >/dev/null 2>&1 && break; sleep 1; done
+  incus exec t3chat-base --env U="$(id -un)" --env N="$(id -u)" --env H="$HOME" --env DEBIAN_FRONTEND=noninteractive -- bash -ec '
     old=$(id -nu "$N" 2>/dev/null || true); [ -z "$old" ] || userdel -r "$old" 2>/dev/null || true
     mkdir -p "$(dirname "$H")"; useradd -m -d "$H" -u "$N" -s /bin/bash "$U"
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends sudo git curl ca-certificates ripgrep python3 docker.io >/dev/null
     echo "$U ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/chatbox
     usermod -aG docker "$U"; apt-get clean' </dev/null
-  incus file push "$(readlink -f "$(command -v claude)")" base/usr/local/bin/claude --mode 0755 --uid 0 --gid 0 </dev/null >/dev/null
-  incus stop base </dev/null
-  incus snapshot create base ready </dev/null
+  incus stop t3chat-base </dev/null
+  incus snapshot create t3chat-base ready </dev/null
   trap - ERR
 fi
 
@@ -70,7 +72,7 @@ cat >"$UNITS/t3-chatbox-sweep.service" <<E
 Description=Remove archived chats' containers and stop idle ones
 [Service]
 Type=oneshot
-Environment=CHATBOX_T3_HOME=$T3_HOME
+Environment=CHATBOX_T3_HOME=$T3_HOME CHATBOX_T3_PORT=$PORT CLAUDE_CONFIG_DIR=$T3_HOME/claude
 EnvironmentFile=$ENVFILE
 ExecStart=$APP/bin/chatbox sweep
 E

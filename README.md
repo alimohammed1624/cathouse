@@ -18,6 +18,9 @@ A second, unmodified T3 Code server runs next to your normal one. Two small wrap
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
 | `bin/chatbox` | Creates, starts, stops and removes containers. |
 | `install.sh` | Builds the base container and sets up the services. |
+| `test/e2e.sh` | Checks all of this on a disposable machine, using a stand-in model. |
+
+Each chat uses T3 Code's own Git worktree for it as the project folder. Other chats' worktrees are visible but read-only, because `git worktree prune` would otherwise unregister them.
 
 Containers are copies of one base container on copy-on-write storage, so a new one is quick to create and starts out using little disk.
 
@@ -48,12 +51,17 @@ To keep it running after you log out, run `sudo loginctl enable-linger $USER`.
 
 Project files live in a Git worktree outside the container. T3 Code manages those, so push anything you care about.
 
-Containers stop after 30 minutes without chat activity and start again with the next message. Stopping one also stops any dev server running in it.
+Containers stop after 30 minutes without chat activity and start again with the next message. An open terminal keeps one running; a dev server does not.
+
+By default, each container gets 2 CPUs, 2 GB of memory and 10 GB of disk, and three can run at once. At that limit, the longest-idle one is stopped to make room. You can change all of this in `~/.config/t3-chatbox/env`.
 
 ## Limits
 
 - Only Claude is supported. T3 Code shares one Codex process between chats, so Codex needs a different approach.
-- Chats must use worktrees, which the installer makes the default. Chats set to use the current checkout share its files.
+- Chats must use worktrees, which the installer makes the default. A chat set to use the project's current checkout is refused.
+- Chats in the same project share its Git branches and settings, as T3 Code worktrees normally do.
+- Files an agent creates with `sudo` inside the project folder belong to root on your computer too.
+- GitHub logins are not passed into containers. Push from T3 Code's Git menu instead.
 - Dev servers run inside the container, so T3 Code's preview can't find them yet.
 - T3 Code's file viewer, Git actions and browser run outside the containers.
 - Cleanup reads T3 Code's internal database without changing it. A T3 Code update could break that.
@@ -65,8 +73,7 @@ This deletes the chats' containers and the services, but keeps chat history in `
 
 ```sh
 systemctl --user disable --now t3-chatbox t3-chatbox-sweep.timer
-incus list '^chat-' -c n -f csv | xargs -r -n1 incus delete -f
-incus delete base
+incus list '^t3chat-' -c n -f csv | xargs -r -n1 incus delete -f
 ```
 
 ## License
