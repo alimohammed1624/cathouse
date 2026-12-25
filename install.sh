@@ -155,7 +155,7 @@ pi_node() {
     node_url=https://nodejs.org/dist/latest-v24.x
     file=$(curl -fsSL "$node_url/SHASUMS256.txt" | awk "/linux-$arch.tar.gz\$/ {print \$2}")
     get=$(mktemp -d)
-    mkdir -p "$dir" && fetch "$node_url/$file" "$get/node.tar.gz" && tar -xzf "$get/node.tar.gz" -C "$dir" --strip-components=1 || die "couldn't install Node for Pi. Check your connection and run this again."
+    mkdir -p "$dir" && fetch "$node_url/$file" "$get/node.tar.gz" && tar -xzf "$get/node.tar.gz" -C "$dir" --strip-components=1 || { rm -r "$get"; return 1; }
     rm -r "$get"
   fi
   PATH="$dir/bin:$PATH"; export PATH
@@ -231,7 +231,9 @@ main() {
   fi
 
   get_source
-  if have pi && { ! have node || ldd "$(command -v node)" 2>/dev/null | grep -q libnode; }; then pi_node; fi
+  if have pi && { ! have node || ldd "$(command -v node)" 2>/dev/null | grep -q libnode; }; then
+    pi_node || die "couldn't download Node for Pi. Check your connection and run this again."
+  fi
   CATHOUSE_T3=$t3 bash "$src/setup.sh" </dev/null
 
   env=$HOME/.config/cathouse/env
