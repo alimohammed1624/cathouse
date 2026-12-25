@@ -8,9 +8,9 @@ port number when it's free, and the next free one otherwise.
 import asyncio, json, os, re, signal, socket, subprocess, sys, time
 from pathlib import Path
 
-RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "motel"
-SKIP = {int(os.environ.get("MOTEL_T3_PORT", "3780"))}
-NAME = re.compile(r"motel-[0-9a-f]{12}")
+RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "cathouse"
+SKIP = {int(os.environ.get("CATHOUSE_T3_PORT", "3780"))}
+NAME = re.compile(r"cathouse-[0-9a-f]{12}")
 
 def incus(*args):
     return subprocess.run(["incus", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
@@ -19,7 +19,7 @@ def containers():
     """Running chats' containers, as name -> (thread id, process id, devices)."""
     r = incus("query", "/1.0/instances?recursion=2")
     if r.returncode: raise RuntimeError(r.stderr.strip())
-    return {i["name"]: (i["config"].get("user.motel.thread", ""), i["state"]["pid"], i["devices"])
+    return {i["name"]: (i["config"].get("user.cathouse.thread", ""), i["state"]["pid"], i["devices"])
             for i in json.loads(r.stdout) if NAME.fullmatch(i["name"]) and i["status"] == "Running"}
 
 def listeners(pid):
@@ -86,7 +86,7 @@ def watch():
                 here = free_port(port)
                 running[name, port] = subprocess.Popen([__file__, "forward", str(here), path, RUN / name / "used"], env={**os.environ, "T3CODE_THREAD_ID": thread}, start_new_session=True)
                 print(f"{name}: port {port} is at http://localhost:{here}", flush=True)
-        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error: print(f"motel-ports: {error}", file=sys.stderr, flush=True)
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error: print(f"cathouse-ports: {error}", file=sys.stderr, flush=True)
         time.sleep(3)
 
 if sys.argv[1:2] == ["forward"]: asyncio.run(forward(int(sys.argv[2]), sys.argv[3], sys.argv[4]))

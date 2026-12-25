@@ -50,7 +50,7 @@ class Server:
         if self.reader.done():
             raise RuntimeError("Codex app-server exited")
         if ident is None:
-            ident = f"motel-{next(sequence)}"
+            ident = f"cathouse-{next(sequence)}"
         reply = self.pending[ident] = asyncio.get_running_loop().create_future()
         self.send(dict(id=ident, method=method, params=params))
         return await reply
@@ -104,7 +104,7 @@ class Server:
 
 
 async def launch(room=None, cwd=None):
-    cmd = [REAL] if not room else [HERE / "motel", "exec", room, cwd, "/usr/local/bin/codex"]
+    cmd = [REAL] if not room else [HERE / "cathouse", "exec", room, cwd, "/usr/local/bin/codex"]
     process = await asyncio.create_subprocess_exec(
         *cmd, *ARGS, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=128 << 20)
     server = Server(process, room)
@@ -118,8 +118,8 @@ async def launch(room=None, cwd=None):
 
 
 async def guest(room, cwd, tid):
-    if not os.getenv("MOTEL_CODEX_KEY") or not os.getenv("MOTEL_CODEX_URL"):
-        raise RuntimeError("Set MOTEL_CODEX_URL and MOTEL_CODEX_KEY in motel's env file")
+    if not os.getenv("CATHOUSE_CODEX_KEY") or not os.getenv("CATHOUSE_CODEX_URL"):
+        raise RuntimeError("Set CATHOUSE_CODEX_URL and CATHOUSE_CODEX_KEY in cathouse's env file")
     if room not in rooms and not cwd and tid:
         history = await local.request("thread/read", dict(threadId=tid, includeTurns=False))
         cwd = history["result"]["thread"]["cwd"]
@@ -154,7 +154,7 @@ async def route(msg):
                 server = await guest(room, params.get("cwd"), tid)
             elif method != "thread/resume":
                 raise RuntimeError("missing T3 thread id")
-        # T3 can keep the shared connection alive across a checkout. It then
+        # T3 can keep the shared connection alive after its container is removed. It then
         # sends turn/start directly, without another thread/resume.
         elif not server and method == "turn/start" and tid in resume:
             options = resume[tid]
@@ -187,7 +187,7 @@ async def route(msg):
         emit(reply)
     except Exception as e:
         if "id" in msg and "method" in msg:
-            emit(dict(id=msg["id"], error=dict(code=-32603, message=f"motel: {e}")))
+            emit(dict(id=msg["id"], error=dict(code=-32603, message=f"cathouse: {e}")))
 
 
 async def main():
@@ -205,8 +205,8 @@ async def main():
 if ARGS in (["--version"], ["-V"], ["mcp", "list", "--json"]):
     os.execv(REAL, [REAL, *ARGS])
 if ARGS[:1] != ["app-server"]:
-    sys.exit("motel: Codex chat commands require an app-server thread")
-url = json.dumps(os.getenv("MOTEL_CODEX_URL", "http://127.0.0.1:1"))
-ARGS += ["-c", 'model_provider="motel"', "-c",
-         'model_providers.motel={name="CLIProxyAPI",env_key="MOTEL_CODEX_KEY",wire_api="responses",base_url=' + url + '}']
+    sys.exit("cathouse: Codex chat commands require an app-server thread")
+url = json.dumps(os.getenv("CATHOUSE_CODEX_URL", "http://127.0.0.1:1"))
+ARGS += ["-c", 'model_provider="cathouse"', "-c",
+         'model_providers.cathouse={name="CLIProxyAPI",env_key="CATHOUSE_CODEX_KEY",wire_api="responses",base_url=' + url + '}']
 asyncio.run(main())

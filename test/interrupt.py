@@ -7,10 +7,10 @@ import sys
 import time
 
 room, cwd, model, shared = sys.argv[1:]
-binary = Path.home() / ".local/share/motel/bin"
-name = subprocess.check_output([binary / "motel", "name", room], text=True).strip()
-os.environ["CODEX_HOME"] = os.environ["MOTEL_T3_HOME"] + "/codex"
-os.environ["MOTEL_CODEX_KEY"] = "mock"
+binary = Path.home() / ".local/share/cathouse/bin"
+name = subprocess.check_output([binary / "cathouse", "name", room], text=True).strip()
+os.environ["CODEX_HOME"] = os.environ["CATHOUSE_T3_HOME"] + "/codex"
+os.environ["CATHOUSE_CODEX_KEY"] = "mock"
 proc = subprocess.Popen([binary / "codex", "app-server"], stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE, text=True)
 

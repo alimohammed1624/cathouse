@@ -1,38 +1,40 @@
 #!/bin/bash
-# motel: one Incus container per T3 Code chat.
-#   motel name <thread-id>           print the container name
-#   motel checkin <thread-id> <cwd>  create or start it, then print its name
-#   motel exec <thread-id> <cwd> <cmd...>  run a command in it, with this environment's agent settings
-#   motel stop <thread-id>
-#   motel checkout <thread-id>       remove it; the chat and its project files stay
-#   motel changethesheets <thread-id>  replace it with a fresh one
-#   motel guests                     list the containers
-#   motel housekeeping               remove archived and deleted chats' containers, stop idle ones, refresh folders
+# cathouse: one Incus container per T3 Code chat. <chat> is a thread id or a container name from `cathouse ls`.
+#   ls,      lineup                    list the containers
+#   start,   turnon <chat> [folder]    create or start one; a new one needs its project folder
+#   shell,   slipinto <chat>           open a shell inside it
+#   keep,    allnighter <chat> [off]   keep it running even when idle
+#   stop,    pullout <chat>            stop it
+#   fresh,   roundtwo <chat>           same chat, fresh container
+#   rm,      kickout <chat>            remove it; the chat and its project files stay
+#   clean,   changethesheets           remove archived and deleted chats' containers, stop idle ones
+#   name <thread-id>                   print the container name
+#   exec <chat> <folder> <command...>  run a command inside it, with this environment's agent settings
 set -euo pipefail
-T3_PORT=${MOTEL_T3_PORT:-3780}
-T3_HOME=${MOTEL_T3_HOME:-$HOME/.t3-motel}
+T3_PORT=${CATHOUSE_T3_PORT:-3780}
+T3_HOME=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}
 DB=$T3_HOME/userdata/statev2.sqlite
-CLAUDE=${MOTEL_REAL_CLAUDE:-$HOME/.local/bin/claude}
+CLAUDE=${CATHOUSE_REAL_CLAUDE:-$HOME/.local/bin/claude}
 CODEX=$(dirname "$(readlink -f "$0")")/codex-real
-BASE=motel-base/ready
-[ ! -x "$CODEX" ] || BASE=motel-base/codex
-BASE=${MOTEL_BASE:-$BASE}
-GRACE=${MOTEL_ARCHIVE_GRACE:-60}   # seconds; archiving a chat can be undone
-IDLE=${MOTEL_IDLE:-1800}           # seconds without activity before a container is stopped
-MAX=${MOTEL_MAX_RUNNING:-3}        # containers running at once
-RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/motel
+BASE=cathouse-base/ready
+[ ! -x "$CODEX" ] || BASE=cathouse-base/codex
+BASE=${CATHOUSE_BASE:-$BASE}
+GRACE=${CATHOUSE_ARCHIVE_GRACE:-60}   # seconds; archiving a chat can be undone
+IDLE=${CATHOUSE_IDLE:-1800}           # seconds without activity before a container is stopped
+MAX=${CATHOUSE_MAX_RUNNING:-3}        # containers running at once
+RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cathouse
 umask 077; mkdir -p "$RUN"
 
 # Bash ignores `set -e` inside functions called from a condition, so failures are passed up explicitly.
-die() { echo "motel: $*" >&2; return 1; }
-name_of() { printf 'motel-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
+die() { echo "cathouse: $*" >&2; return 1; }
+name_of() { [[ $1 =~ ^cathouse-[0-9a-f]{12}$ ]] && printf %s "$1" || printf 'cathouse-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
 q() { incus "$@" </dev/null >/dev/null; }
 status_of() { incus list "^$1\$" -c s -f csv </dev/null; }
 
 mounts_for() { # cwd -> lines of: device, source, path in container, read-only
   local cwd=$1 root f g seen=() s i=0 cfg=${CLAUDE_CONFIG_DIR:-$T3_HOME/claude}
   root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || root=$cwd
-  if [ -d "$root/.git" ] && [ "${MOTEL_ALLOW_SHARED:-0}" != 1 ]; then
+  if [ -d "$root/.git" ] && [ "${CATHOUSE_ALLOW_SHARED:-0}" != 1 ]; then
     die "this chat uses the project's own checkout, which other chats would share. Start it in a new worktree."; return 1
   fi
   # Other worktrees must stay visible, or `git worktree prune` in one chat unregisters all the others.
@@ -64,22 +66,22 @@ mounts_for() { # cwd -> lines of: device, source, path in container, read-only
 sync_mounts() { # container cwd; re-attaches folders if any moved, or was deleted and recreated
   local n=$1 list want dev src path ro
   list=$(mounts_for "$2") || return 1
-  list+=$'\n'"env"$'\t'"$RUN/$n"$'\t'"/var/lib/motel"$'\t'"false"
+  list+=$'\n'"env"$'\t'"$RUN/$n"$'\t'"/var/lib/cathouse"$'\t'"false"
   want=$(while IFS=$'\t' read -r dev src path ro; do echo "$dev $src $path $(stat -Lc %d:%i "$src")" || exit 1; done <<<"$list" | sha256sum | cut -c1-16) || return 1
-  [ "$(incus config get "$n" user.motel.mounts </dev/null)" != "$want" ] || return 0
+  [ "$(incus config get "$n" user.cathouse.mounts </dev/null)" != "$want" ] || return 0
   for dev in $(incus config device list "$n" </dev/null); do
     case $dev in trees|work|git*|claude|attach|cli|codex*|env) q config device remove "$n" "$dev" || return 1 ;; esac
   done
   while IFS=$'\t' read -r dev src path ro; do
     q config device add "$n" "$dev" disk source="$src" path="$path" readonly="$ro" shift=true || return 1
   done <<<"$list"
-  q config set "$n" user.motel.mounts="$want" user.motel.cwd="$2"
+  q config set "$n" user.cathouse.mounts="$want" user.cathouse.cwd="$2"
 }
 
 create() { # container thread-id
-  q copy "$BASE" "$1" -c user.motel.thread="$2" -c boot.autostart=false -c limits.cpu="${MOTEL_CPU:-2}" \
-    -c limits.memory="${MOTEL_MEM:-2GiB}" || return 1
-  q config device override "$1" root size="${MOTEL_DISK:-10GiB}" || return 1
+  q copy "$BASE" "$1" -c user.cathouse.thread="$2" -c boot.autostart=false -c limits.cpu="${CATHOUSE_CPU:-2}" \
+    -c limits.memory="${CATHOUSE_MEM:-2GiB}" || return 1
+  q config device override "$1" root size="${CATHOUSE_DISK:-10GiB}" || return 1
   q config device add "$1" t3 proxy bind=instance listen="tcp:127.0.0.1:$T3_PORT" connect="tcp:127.0.0.1:$T3_PORT"
 }
 
@@ -95,24 +97,25 @@ chat_state() { # container thread-id -> archived-seconds deleted idle-seconds bu
   [ ! -e "$RUN/$1/used" ] || used=$(( $(date +%s) - $(stat -c %Y "$RUN/$1/used") ))
   [ ! -e "$RUN/$1/used" ] || [ "$used" -ge "$4" ] || set -- "$1" "$2" "$3" "$used" "$5"
   ! pgrep -u "$(id -u)" -f "^incus exec $1 -t " >/dev/null || set -- "$1" "$2" "$3" "$4" 1   # open terminal
+  [ "$(incus config get "$1" user.cathouse.keep </dev/null)" != true ] || set -- "$1" "$2" "$3" "$4" 1
   echo "$2 $3 $4 $5"
 }
 
 make_room() { # stop the longest-idle container if the limit is reached
   local n tid a d idle busy pick best
-  while [ "$(incus list '^motel-' status=running -c n -f csv </dev/null | wc -l)" -ge "$MAX" ]; do
+  while [ "$(incus list '^cathouse-' status=running -c n -f csv </dev/null | wc -l)" -ge "$MAX" ]; do
     pick=''; best=-1
     while IFS=, read -r n tid; do
       [ -n "$tid" ] || continue
       read -r a d idle busy < <(chat_state "$n" "$tid") || continue
       if [ "$busy" = 0 ] && [ "$idle" -gt "$best" ]; then pick=$n best=$idle; fi
-    done < <(incus list '^motel-' status=running -c n,user.motel.thread -f csv </dev/null)
-    [ -n "$pick" ] || { die "$MAX chats are already working. Wait for one to finish, or raise MOTEL_MAX_RUNNING."; return 1; }
+    done < <(incus list '^cathouse-' status=running -c n,user.cathouse.thread -f csv </dev/null)
+    [ -n "$pick" ] || { die "$MAX chats are already working. Wait for one to finish, or raise CATHOUSE_MAX_RUNNING."; return 1; }
     q stop "$pick" || q stop -f "$pick" || return 1
   done
 }
 
-checkin() { # thread-id cwd
+start() { # thread-id cwd
   local n cwd; n=$(name_of "$1"); cwd=$(realpath -e "$2") || return 1
   (
     exec 9>"$RUN/$n.lock"; flock 9
@@ -131,22 +134,22 @@ checkin() { # thread-id cwd
 }
 
 run_in() { # thread-id cwd cmd...
-  local n cwd=$2 f kv tty=-T; n=$(checkin "$1" "$2") || exit 1; shift 2
+  local n cwd=$2 f kv tty=-T; n=$(start "$1" "$2") || exit 1; shift 2
   # Settings go through a private file, because command-line arguments are visible to other users.
   f=$(mktemp "$RUN/$n/env.XXXXXX")
   while IFS= read -r -d '' kv; do
     case $kv in
-      CODEX_HOME=*|CODEX_INTERNAL_ORIGINATOR_OVERRIDE=*|MOTEL_CODEX_KEY=*|ANTHROPIC_*|CLAUDE_*|CLAUDECODE=*|T3CODE_THREAD_ID=*|T3CODE_PROJECT_ROOT=*|T3CODE_WORKTREE_PATH=*|MCP_*|DISABLE_*|ENABLE_*|MAX_*|LANG=*|TERM=*|COLORTERM=*)
+      CODEX_HOME=*|CODEX_INTERNAL_ORIGINATOR_OVERRIDE=*|CATHOUSE_CODEX_KEY=*|ANTHROPIC_*|CLAUDE_*|CLAUDECODE=*|T3CODE_THREAD_ID=*|T3CODE_PROJECT_ROOT=*|T3CODE_WORKTREE_PATH=*|MCP_*|DISABLE_*|ENABLE_*|MAX_*|LANG=*|TERM=*|COLORTERM=*)
         printf 'export %s=%q\n' "${kv%%=*}" "${kv#*=}" >>"$f" ;;
     esac
   done < <(env -0)
   [ ! -t 0 ] || tty=-t
   exec incus exec "$n" "$tty" --env HOME="$HOME" --env USER="$(id -un)" --env SHELL=/bin/bash \
     -- setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups /bin/bash -c '. "$1"; rm -f "$1"; cd "$2" || exit 1; shift 2; exec "$@"' \
-    motel "/var/lib/motel/${f##*/}" "$cwd" "$@"
+    cathouse "/var/lib/cathouse/${f##*/}" "$cwd" "$@"
 }
 
-housekeeping() {
+clean() {
   local n tid
   sqlite3 -readonly -cmd '.timeout 2000' "$DB" 'select count(*) from orchestration_v2_projection_threads' >/dev/null || { die "cannot read T3 Code's database, nothing changed"; return 1; }
   while IFS=, read -r n tid; do
@@ -162,24 +165,30 @@ housekeeping() {
         q stop "$n" && echo "$n: stopped, idle for ${idle}s"
       elif [ "$(status_of "$n")" = RUNNING ]; then
         # T3 Code can recreate a worktree while its agent is still running.
-        cwd=$(incus config get "$n" user.motel.cwd </dev/null)
+        cwd=$(incus config get "$n" user.cathouse.cwd </dev/null)
         [ ! -d "$cwd" ] || sync_mounts "$n" "$cwd"
       fi
     ) || true
-  done < <(incus list '^motel-' -c n,user.motel.thread -f csv </dev/null)
+  done < <(incus list '^cathouse-' -c n,user.cathouse.thread -f csv </dev/null)
 }
 
+folder_of() { # chat -> the project folder it was started with
+  local cwd; cwd=$(incus config get "$(name_of "$1")" user.cathouse.cwd </dev/null) || return 1
+  [ -d "$cwd" ] || { die "can't find this chat's project folder"; return 1; }
+  echo "$cwd"
+}
+thread_of() { incus config get "$(name_of "$1")" user.cathouse.thread </dev/null; }
+
 case ${1:-} in
+  ls|lineup) incus list '^cathouse-[0-9a-f]{12}$' -c n,s,m,user.cathouse.cwd:PROJECT </dev/null ;;
+  start|turnon) cwd=${3:-$(folder_of "$2")}; start "$2" "$cwd" ;;
+  shell|slipinto) cwd=$(folder_of "$2"); tid=$(thread_of "$2"); run_in "$tid" "$cwd" /bin/bash ;;
+  keep|allnighter) [ "${3:-on}" = off ] && on=false || on=true; q config set "$(name_of "$2")" user.cathouse.keep="$on" ;;
+  stop|pullout) q stop "$(name_of "$2")" ;;
+  fresh|roundtwo) cwd=$(folder_of "$2"); tid=$(thread_of "$2"); q delete -f "$(name_of "$2")"; start "$tid" "$cwd" ;;
+  rm|kickout) q delete -f "$(name_of "$2")" ;;
+  clean|changethesheets) clean ;;
   name) name_of "$2"; echo ;;
-  checkin|getaroom) checkin "$2" "$3" ;;
   exec) shift; run_in "$@" ;;
-  stop) q stop "$(name_of "$2")" ;;
-  checkout|walkofshame) q delete -f "$(name_of "$2")" ;;
-  changethesheets)
-    n=$(name_of "$2"); cwd=$(incus config get "$n" user.motel.cwd </dev/null)
-    [ -d "$cwd" ] || { die "can't find this chat's project folder"; exit 1; }
-    q delete -f "$n"; checkin "$2" "$cwd" ;;
-  guests) incus list '^motel-[0-9a-f]{12}$' -c n,s,m,user.motel.cwd:PROJECT </dev/null ;;
-  housekeeping) housekeeping ;;
   *) sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0" >&2; exit 2 ;;
 esac
