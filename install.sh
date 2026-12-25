@@ -54,6 +54,9 @@ profiles:
 P
 fi
 usermod -aG incus-admin "$user"
+# Every container needs about 15 of these, and Linux allows 128 by default.
+printf "fs.inotify.max_user_instances=8192\nkernel.keys.maxkeys=5000\nkernel.keys.maxbytes=2000000\n" >/etc/sysctl.d/60-cathouse.conf
+sysctl -q -p /etc/sysctl.d/60-cathouse.conf
 setfacl -m "u:$user:rw" /var/lib/incus/unix.socket   # until the next login picks up the group
 loginctl enable-linger "$user"
 if command -v docker >/dev/null 2>&1; then           # Docker blocks other bridges by default
@@ -147,6 +150,9 @@ pi_node() {
   PATH="$dir/bin:$PATH"; export PATH
 }
 
+# An older install may lack the raised limits. Only asks for sudo if someone is there to answer.
+raise_limits() { [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ] && { [ "${CATHOUSE_YES:-0}" != 1 ] && has_tty || sudo -n true 2>/dev/null; }; }
+
 # Inside the Mac's container: Linux versions of the agents the Mac has.
 linux_agents() {
   for agent in $CATHOUSE_AGENTS; do
@@ -186,11 +192,12 @@ main() {
   done
   if [ -n "${CATHOUSE_ON_MAC:-}" ]; then
     incus storage list -f csv </dev/null 2>/dev/null | grep -q . || sudo sh -c "$prepare_system" cathouse "$(id -un)" "$CATHOUSE_POOL" ""
-  elif [ -n "$packages" ] || ! incus storage list -f csv </dev/null 2>/dev/null | grep -q .; then
+  elif [ -n "$packages" ] || ! incus storage list -f csv </dev/null 2>/dev/null | grep -q . || raise_limits; then
     say "cathouse needs to change a few things on this computer, using sudo:"
     [ -z "$packages" ] || echo "  - install packages: $packages"
     echo "  - set up Incus if it isn't already, with up to ${CATHOUSE_POOL:-15GiB} of disk for containers"
     echo "  - add you to the incus-admin group, which is equivalent to root access"
+    echo "  - raise a few Linux limits, so many containers can run at once"
     echo "  - keep your services running after you log out"
     ! have docker || echo "  - add a firewall rule so containers can get online alongside Docker"
     if [ "${CATHOUSE_YES:-0}" != 1 ]; then
@@ -227,8 +234,8 @@ main() {
       echo; echo "OpenAI:  ${plan}2) OpenAI API key   3) your own gateway, such as CLIProxyAPI   Enter) skip"
       ask "Choose: "
       case $REPLY in
-        1) have codex || die "The ChatGPT plan needs Codex."; mkdir -p "$HOME/.local/share/cathouse/login"   # an empty folder, as whatever is there gets shared
-           "$HOME/.local/bin/cathouse" run "$HOME/.local/share/cathouse/login" codex login --device-auth </dev/tty || say "Codex sign-in didn't finish. Try again with:  cathouse run <folder> codex login --device-auth" ;;
+        1) have codex || die "The ChatGPT plan needs Codex."; mkdir -p "$HOME/.local/share/cathouse/login/codex"   # an empty folder, as whatever is there gets shared
+           "$HOME/.local/bin/cathouse" run "$HOME/.local/share/cathouse/login/codex" codex login --device-auth </dev/tty || say "Codex sign-in didn't finish. Try again with:  cathouse run <folder> codex login --device-auth" ;;
         2) secret "API key: "; save CATHOUSE_CODEX_KEY "$REPLY"; [ -z "$REPLY" ] || save CATHOUSE_CODEX_URL https://api.openai.com/v1 ;;
         3) [ -n "${url:-}" ] || gateway; [ -z "$url" ] || save CATHOUSE_CODEX_URL "$url/v1"; save CATHOUSE_CODEX_KEY "$key" ;;
       esac

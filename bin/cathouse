@@ -41,6 +41,10 @@ umask 077; mkdir -p "$RUN"
 die() { echo "cathouse: $*" >&2; return 1; }
 name_of() { [[ $1 =~ ^cathouse-[0-9a-f]{12}$ ]] && printf %s "$1" || printf 'cathouse-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
 q() { incus "$@" </dev/null >/dev/null; }
+halt() { # container; asks nicely first
+  [ "$(status_of "$1")" != STOPPED ] || return 0
+  q stop "$1" --timeout 15 2>/dev/null || q stop -f "$1"
+}
 status_of() { incus list "^$1\$" -c s -f csv </dev/null; }
 
 mounts_for() { # cwd container -> lines of: device, source, path in container, read-only
@@ -160,16 +164,26 @@ chat_state() { # container thread-id -> archived-seconds deleted idle-seconds bu
 
 make_room() { # stop the longest-idle container if the limit is reached
   local n tid a d idle busy pick best
-  while [ "$(incus list '^cathouse-' status=running -c n -f csv </dev/null | wc -l)" -ge "$MAX" ]; do
+  while [ "$(incus list '^cathouse-[0-9a-f]{12}$' status=running -c n -f csv </dev/null | wc -l)" -ge "$MAX" ]; do
     pick=''; best=-1
     while IFS=, read -r n tid; do
       [ -n "$tid" ] || continue
       read -r a d idle busy < <(chat_state "$n" "$tid") || continue
       if [ "$busy" = 0 ] && [ "$idle" -gt "$best" ]; then pick=$n best=$idle; fi
-    done < <(incus list '^cathouse-' status=running -c n,user.cathouse.thread -f csv </dev/null)
+    done < <(incus list '^cathouse-[0-9a-f]{12}$' status=running -c n,user.cathouse.thread -f csv </dev/null)
     [ -n "$pick" ] || { die "$MAX sessions are already working. Wait for one to finish, or raise CATHOUSE_MAX_RUNNING."; return 1; }
-    q stop "$pick" || q stop -f "$pick" || return 1
+    halt "$pick" || return 1
+    echo "cathouse: stopped $pick to make room" >&2
   done
+}
+
+# Without its DNS service a container looks healthy but reaches nothing. That's also how Linux's limit on file watchers shows up.
+networked() { # container
+  incus exec "$1" -- sh -c 'for i in $(seq 100); do resolvectl dns 2>/dev/null | grep -qE "^Link.*\): *[0-9a-f]" && exit 0; sleep 0.1; done; exit 1' </dev/null >/dev/null 2>&1 && return 0
+  if [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ]; then
+    halt "$1"; die "Linux's limit on file watchers is too low to run this many containers. Run the installer again to raise it."; return 1
+  fi
+  echo "cathouse: $1 has no network yet" >&2
 }
 
 start() { # thread-id cwd
@@ -194,6 +208,7 @@ start() { # thread-id cwd
       exec 8>"$RUN/start.lock"; flock 8
       make_room || exit 1
       q start "$n" 2>/dev/null || { sleep 3; q start "$n"; } || exit 1   # Incus may still be starting after a reboot
+      networked "$n" || exit 1
     fi
   ) || return 1
   echo "$n"
@@ -234,14 +249,14 @@ clean() {
       if [ "$deleted" = 1 ] || [ "$archived" -ge "$GRACE" ]; then
         q delete -f "$n" && rm -rf "${RUN:?}/$n" && echo "$n: removed"
       elif [ "$(status_of "$n")" = RUNNING ] && [ "$busy" = 0 ] && [ "$idle" -ge "$IDLE" ]; then
-        q stop "$n" && echo "$n: stopped, idle for ${idle}s"
+        halt "$n" && echo "$n: stopped, idle for ${idle}s"
       elif [ "$(status_of "$n")" = RUNNING ]; then
         # T3 Code can recreate a worktree while its agent is still running.
         cwd=$(incus config get "$n" user.cathouse.cwd </dev/null)
         [ ! -d "$cwd" ] || sync_mounts "$n" "$cwd"
       fi
     ) || true
-  done < <(incus list '^cathouse-' -c n,user.cathouse.thread -f csv </dev/null)
+  done < <(incus list '^cathouse-[0-9a-f]{12}$' -c n,user.cathouse.thread -f csv </dev/null)
 }
 
 folder_of() { # session -> the project folder it was started with
@@ -258,6 +273,20 @@ run_on() { # folder [cmd...]; a folder always gets the same container, so its ow
     shift; set -- codex -c 'model_provider="cathouse"' -c "model_providers.cathouse={name=\"cathouse\",env_key=\"CATHOUSE_CODEX_KEY\",wire_api=\"responses\",base_url=\"$CATHOUSE_CODEX_URL\"}" "$@"
   fi
   run_in "folder:$cwd" "$cwd" "$@"
+}
+refresh() { # container; keeps the old one until the new one is running
+  local n=$1 old=${1/cathouse-/cathouse-old-} cwd tid keep profile was
+  cwd=$(folder_of "$n") && tid=$(thread_of "$n") && keep=$(incus config get "$n" user.cathouse.keep </dev/null) || return 1
+  profile=$(incus config get "$n" user.cathouse.profile </dev/null); was=$(status_of "$n")
+  halt "$n" && q rename "$n" "$old" || return 1
+  if start "$tid" "$cwd"; then
+    [ "$keep" != true ] || q config set "$n" user.cathouse.keep=true
+    q delete -f "$old"
+  else
+    q delete -f "$n" 2>/dev/null || true
+    q rename "$old" "$n"; [ "$was" != RUNNING ] || q start "$n"
+    die "couldn't start a fresh container, so the old one was kept."
+  fi
 }
 lineup() {
   local n state mem cwd
@@ -277,11 +306,8 @@ case ${1:-} in
   start|turnon) cwd=${3:-$(folder_of "$2")}; start "$2" "$cwd" ;;
   shell|slipinto) cwd=$(folder_of "$2"); tid=$(thread_of "$2"); run_in "$tid" "$cwd" /bin/bash ;;
   keep|allnighter) [ "${3:-on}" = off ] && on=false || on=true; q config set "$(name_of "$2")" user.cathouse.keep="$on" ;;
-  stop|pullout) q stop "$(name_of "$2")" ;;
-  fresh|roundtwo)
-    cwd=$(folder_of "$2"); tid=$(thread_of "$2"); n=$(name_of "$2")
-    profile=$(incus config get "$n" user.cathouse.profile </dev/null)
-    q delete -f "$n"; start "$tid" "$cwd" ;;
+  stop|pullout) halt "$(name_of "$2")" ;;
+  fresh|roundtwo) refresh "$(name_of "$2")" ;;
   rm|kickout) q delete -f "$(name_of "$2")" ;;
   clean|changethesheets) clean ;;
   name) name_of "$2"; echo ;;

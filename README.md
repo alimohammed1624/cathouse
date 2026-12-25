@@ -85,6 +85,7 @@ upgrade.
 - Sets up Incus, if it isn't already, with up to 15 GB of disk for containers.
 - Adds you to the `incus-admin` group, which is **equivalent to root access**.
 - Keeps your user services running after you log out.
+- Raises three Linux limits, because the defaults only allow about eight containers.
 - Adds a firewall rule if you use Docker or ufw, so containers can get online.
 - If you have T3 Code, runs a second server on port 3780, next to your normal one.
 - Runs a small settings page on port 3781, reachable only from this computer.
@@ -170,8 +171,6 @@ running command, a preview in use or an `allnighter` keeps one going.
 - **Three at a time.** Each container gets up to 2 CPUs, 2 GB of memory and 10 GB of disk. When the
   house is full, the longest-idle one is stopped to make room. Change this in
   `~/.config/cathouse/env`, then run `systemctl --user restart cathouse`.
-- **Big parties need planning.** To run more than about eight at once, first raise two Linux limits,
-  or new containers fail to start however much memory is free. See the fine print.
 - **Push from outside.** Your GitHub login isn't passed into containers.
 - **Thin walls.** This keeps agents out of each other's way, but it is **not a security boundary**.
   Every container can read your model key, the project's Git data and the shared agent history. Use a
@@ -181,13 +180,6 @@ running command, a preview in use or an `allnighter` keeps one going.
 <summary><strong>The fine print</strong></summary>
 
 <br>
-
-- For more than about eight containers at once:
-
-  ```sh
-  printf 'fs.inotify.max_user_instances=8192\nkernel.keys.maxkeys=5000\nkernel.keys.maxbytes=2000000\n' | sudo tee /etc/sysctl.d/60-cathouse.conf
-  sudo sysctl --system
-  ```
 
 - Sessions in the same project share its Git branches and settings, as Git worktrees normally do.
 - On a Mac, Docker Desktop needs a paid plan at larger companies.

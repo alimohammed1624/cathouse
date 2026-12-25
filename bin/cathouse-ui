@@ -7,12 +7,16 @@ import hmac
 import ipaddress
 import json
 import os
+import pty
 import re
 import secrets
+import select
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 import webbrowser
@@ -42,11 +46,21 @@ LIMITS = [
     ("running", "CATHOUSE_MAX_RUNNING", 3, 1024, ""),
     ("idle", "CATHOUSE_IDLE", 30, 525600, ""),
 ]
+LIMIT_KEYS = tuple(row[1] for row in LIMITS)
 changes = threading.Lock()
+SALT = secrets.token_bytes(32)
 
 
 class Problem(Exception):
     """Only fixed, public messages may be returned to the client."""
+
+
+class Conflict(Problem):
+    """The page was out of date."""
+
+
+def revision(env, keys):   # lets a page prove it saw the current values, without revealing them
+    return hmac.new(SALT, json.dumps([env.get(k) for k in keys]).encode(), hashlib.sha256).hexdigest()[:16]
 
 
 def atomic(path, content):
@@ -96,9 +110,10 @@ def model_status(env):
     codex = "api" if url and url.rstrip("/") == OPENAI else "gateway" if url or key else "plan"
     return {
         "others": [name for key, name in OTHERS.items() if CLI.with_name(key + "-real").exists()],
-        "claude": {"method": claude, "address": public(address), "set": bool(address and auth if claude == "gateway" else api or token)},
-        "codex": {"method": codex, "address": public(url), "set": (T3_HOME / "codex/auth.json").is_file()
-                  if codex == "plan" else bool(url and key)},
+        "claude": {"method": claude, "address": public(address), "rev": revision(env, CLAUDE), "login": LOGINS["claude"]["saved"].is_file(),
+                   "set": bool(address and auth if claude == "gateway" else api or token or LOGINS["claude"]["saved"].is_file())},
+        "codex": {"method": codex, "address": public(url), "rev": revision(env, CODEX), "login": LOGINS["codex"]["saved"].is_file(),
+                  "set": LOGINS["codex"]["saved"].is_file() if codex == "plan" else bool(url and key)},
     }
 
 
@@ -108,9 +123,11 @@ def save_model(data):
         raise Problem("Choose a provider and an access method.")
     claude = provider == "claude"
     key = data.get("key", "")
-    if not claude and method == "plan":
-        update(CODEX, {})
+    if method == "plan" and not key and LOGINS[provider]["saved"].is_file():   # go back to a saved sign-in
+        update(CLAUDE if claude else CODEX, {})
         return
+    if method == "plan" and not claude:
+        raise Problem("Sign in with ChatGPT first.")
     if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,4096}", key) or any(c in key for c in "'\"\\"):
         raise Problem("Enter a key or token on one line, without spaces, quotes or backslashes.")
     url = OPENAI
@@ -172,12 +189,13 @@ def active(unit):
 
 
 def sessions():
-    rows = run("incus", "list", "^" + SESSION + "$", "-c", "n,s,m,user.cathouse.cwd,user.cathouse.keep", "-f", "csv")
+    rows = run("incus", "list", "^" + SESSION + "$", "-c", "n,s,m,user.cathouse.cwd,user.cathouse.keep,volatile.uuid", "-f", "csv")
     if rows is None:
         return None
     return [dict(name=n, state=state.lower(), memory=mem, project=Path(cwd).name or "Unknown project",
-                 keep=keep == "true")
-            for n, state, mem, cwd, keep in csv.reader(rows.splitlines()) if re.fullmatch(SESSION, n)]
+                 keep=keep == "true", id=uuid)
+            for n, state, mem, cwd, keep, uuid in csv.reader(rows.splitlines())
+            if re.fullmatch(SESSION, n) and Path(cwd).parent != LOGIN_DIR]
 
 
 def storage():
@@ -200,59 +218,137 @@ def status():
     rooms = sessions()
     return dict(sessions=rooms, storage=storage() if rooms is not None else None,
                 cleanup=active("cathouse-clean.timer"), models=model_status(env), limits=limit_status(env),
+                limitsRev=revision(env, LIMIT_KEYS),
                 t3=dict(server=active("cathouse.service"), ports=active("cathouse-ports.service"))
                 if has_t3() else None)
 
 
-# The provider CLI owns device authorization. Extract only the public challenge,
-# never forward terminal output, accept credentials, or handle the OAuth exchange.
-device = {"state": "idle"}
+# The provider's own command signs in and stores the login. This only passes on its link and one-time code.
+LOGIN_DIR = CLI.parent.parent / "login"   # its container is removed afterwards
+LOGINS = {
+    "claude": dict(cmd=("claude", "auth", "login", "--claudeai"), saved=T3_HOME / "claude/.credentials.json",
+                   link=rb"https://claude\.(?:ai|com)/[!-~]*oauth/authorize\?[!-~]+"),
+    "codex": dict(cmd=("codex", "login", "--device-auth"), saved=T3_HOME / "codex/auth.json",
+                  link=rb"https://auth\.openai\.com/codex/device"),
+}
+REASONS = [
+    (rb"code wasn't accepted", "That code wasn’t accepted. Sign in again to get a new one."),
+    (rb"error sending request|ENOTFOUND|ECONN|fetch failed", "The sign-in service couldn’t be reached. Check your connection."),
+    (rb"file watchers", "Too many containers are running for this computer’s Linux limits. Stop one, or run the installer again."),
+]
+logins = {name: {"state": "idle"} for name in LOGINS}
+running = {}   # provider -> (process, terminal)
 
 
-def login_worker():
-    global device
-    folder = CLI.parent.parent / "login"
+def login_worker(provider):
+    spec, output, code = LOGINS[provider], b"", None
+    before = spec["saved"].stat().st_mtime_ns if spec["saved"].exists() else 0
+    LOGIN_DIR.mkdir(mode=0o700, exist_ok=True)
+    # One extra slot, so signing in never stops a session.
+    room = str((limit_status(settings())["running"] or 3) + 1)
+    terminal, inside = pty.openpty()
+    fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 4000, 0, 0))   # keeps the link on one line
     try:
-        folder.mkdir(mode=0o700, exist_ok=True)
-        with subprocess.Popen([CLI, "hookup", folder, "codex", "login", "--device-auth"],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              start_new_session=True) as proc:
-            timer = threading.Timer(960, lambda: os.killpg(proc.pid, signal.SIGTERM))
-            timer.start()
+        proc = subprocess.Popen([CLI, "run", LOGIN_DIR / provider, *spec["cmd"]], stdin=inside, stdout=inside, stderr=inside,
+                                start_new_session=True, env={**os.environ, "CATHOUSE_MAX_RUNNING": room, "TERM": "xterm"})
+        os.close(inside)
+        running[provider] = proc, terminal
+        deadline = time.monotonic() + 960
+        while time.monotonic() < deadline:
+            if not select.select([terminal], [], [], 1)[0]:
+                continue
             try:
-                found = False
-                for line in proc.stdout:
-                    line = re.sub(rb"\x1b\[[0-9;]*m", b"", line).strip()
-                    if b"https://auth.openai.com/codex/device" in line:
-                        found = True
-                    if found and re.fullmatch(rb"[A-Z0-9]{4}-[A-Z0-9]{4}", line):
-                        device = {"state": "ready", "code": line.decode()}
-                if proc.wait() == 0:
-                    device = {"state": "done"}
-                    return
-            finally:
-                timer.cancel()
-    except OSError:
+                chunk = os.read(terminal, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", b"", output + chunk)[-65536:]
+            link = re.search(spec["link"] + rb"(?=\s)", output)
+            if provider == "codex":
+                code = link and re.search(rb"\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b", output[link.end():])
+            if link and logins[provider]["state"] == "waiting" and (code or provider == "claude"):
+                logins[provider] = {"state": "ready", "link": link[0].decode(), "code": code and code[0].decode()}
+        else:
+            os.killpg(proc.pid, signal.SIGTERM)
+        saved = spec["saved"].exists() and spec["saved"].stat().st_mtime_ns != before
+        if proc.wait(timeout=20) == 0 and saved:
+            with changes:
+                update(CLAUDE if provider == "claude" else CODEX, {})   # keys would outrank the plan
+            logins[provider] = {"state": "done"}
+            return
+    except (OSError, subprocess.SubprocessError, Problem):
         pass
-    device = {"state": "failed"}
+    finally:
+        running.pop(provider, None)
+        os.close(terminal)
+        if logins[provider]["state"] in ("waiting", "ready", "checking"):
+            reason = next((text for pattern, text in REASONS if re.search(pattern, output)), "It didn’t finish. Try again.")
+            logins[provider] = {"state": "failed", "error": reason}
+        run(CLI, "rm", f"folder:{LOGIN_DIR / provider}", timeout=60)
+
+
+def login(data):
+    provider, step = data.get("provider"), data.get("step")
+    if provider not in LOGINS:
+        raise Problem("Choose a provider.")
+    state = logins[provider]["state"]
+    if step == "start" and state not in ("waiting", "ready", "checking"):
+        (LOGIN_DIR / provider).mkdir(mode=0o700, parents=True, exist_ok=True)
+        logins[provider] = {"state": "waiting"}
+        threading.Thread(target=login_worker, args=(provider,), daemon=True).start()
+    elif step == "code" and provider == "claude" and state == "ready":
+        code = data.get("code")
+        if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_#~.=-]{8,2048}", code.strip()):
+            raise Problem("Paste the whole code from the sign-in page.")
+        logins[provider] = {"state": "checking"}
+        os.write(running[provider][1], code.strip().encode() + b"\r")
+    elif step == "cancel" and provider in running:
+        logins[provider] = {"state": "idle"}
+        os.killpg(running[provider][0].pid, signal.SIGTERM)
+    return logins[provider]
+
+
+# Fixed messages for what the command line reports, so no other output reaches the page.
+FAILURES = [
+    ("already working", "The running limit is reached, and every running session is busy or kept on. Stop one, or raise the limit."),
+    ("project folder", "Its project folder was moved or deleted."),
+    ("file watchers", "Too many containers are running for this computer’s Linux limits. Stop one, or run the installer again."),
+    ("another agent is still running", "Another agent is still running in it. Wait for that to finish."),
+]
+
+
+def command(*args, timeout=150):
+    """Run cathouse. Returns its output, or raises a Problem that says why it failed."""
+    try:
+        r = subprocess.run([CLI, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Problem("That took too long. Check that Incus is responding.")
+    if r.returncode:
+        text = r.stderr.decode(errors="replace")
+        why = next((message for part, message in FAILURES if part in text), "Check that Incus is running.")
+        kept = " The old container was kept, with everything in it." if "old one was kept" in text else ""
+        raise Problem("That didn’t work. " + why + kept)
+    return r.stdout.decode(errors="replace")
+
+
+def unchanged(sent, current):
+    if sent != current:
+        raise Conflict("These settings were changed somewhere else since you opened them. Check them, then save again.")
 
 
 def action(data):
-    global device
     cmd = data.get("action")
     if cmd == "model":
-        if data.get("provider") == "codex" and device["state"] in ("waiting", "ready"):
-            raise Problem("Finish the device sign-in or wait for the code to expire first.")
+        provider = data.get("provider")
+        if provider in LOGINS:
+            if provider in running:
+                raise Problem("Finish or cancel the sign-in first.")
+            unchanged(data.get("rev"), model_status(settings())[provider]["rev"])
         save_model(data)
     elif cmd == "limits":
+        unchanged(data.pop("rev", None), revision(settings(), LIMIT_KEYS))
         save_limits(data)
-    elif cmd == "login":
-        if model_status(settings())["codex"]["method"] != "plan":
-            raise Problem("Save the ChatGPT plan method before signing in.")
-        if device["state"] not in ("waiting", "ready"):
-            device = {"state": "waiting"}
-            threading.Thread(target=login_worker, daemon=True).start()
-        return device
     elif cmd == "pair" and has_t3():
         output = run(T3, "pair", "--base-dir", T3_HOME, "--ttl", "1h")
         match = re.search(r"https?://[^\s#]+/pair#[^\s]+", output or "")
@@ -266,10 +362,7 @@ def action(data):
         if run("systemctl", "--user", "restart", "cathouse.service", timeout=90) is None:
             raise Problem("T3 Code did not restart. Check the cathouse user service.")
     elif cmd == "changethesheets":
-        output = run(CLI, cmd, timeout=180)
-        if output is None:
-            raise Problem("Cleanup failed. Check Incus and access to the T3 Code database.")
-        return {"count": len(output.splitlines())}
+        return {"count": len(command(cmd, timeout=180).splitlines())}
     elif cmd in ("turnon", "pullout", "roundtwo", "kickout", "allnighter"):
         name = data.get("name")
         if not isinstance(name, str) or not re.fullmatch(SESSION, name):
@@ -279,22 +372,34 @@ def action(data):
             if type(data.get("keep")) is not bool:
                 raise Problem("Choose whether to keep this session running.")
             extra = ["on" if data["keep"] else "off"]
-        if run(CLI, cmd, name, *extra, timeout=120) is None:
-            raise Problem("Session action failed. Check the project folder, running limit and Incus status.")
+        rooms = sessions()
+        if rooms is None:
+            raise Problem("Can’t reach Incus. Check that it’s running.")
+        room = next((r for r in rooms if r["name"] == name), None)
+        if not room:
+            raise Conflict("That session was removed since you opened this page.")
+        if room["id"] != data.get("id"):   # never touch a newer container than the one the user saw
+            raise Conflict("That session got a fresh container since you opened this page. Check it, then try again.")
+        command(cmd, name, *extra)
+        on = {r["name"] for r in sessions() or [] if r["state"] == "running"}
+        return {"stopped": [r["project"] for r in rooms if r["state"] == "running" and r["name"] not in on | {name}]}
     else:
         raise Problem("Unknown action.")
     return {}
 
 
-EXCHANGE = """<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in · cathouse</title>
-<style nonce="NONCE">html{color-scheme:dark;background:#211b20;color:#fff2dc;font:16px/1.5 system-ui,sans-serif}
-html.light{color-scheme:light;background:#f8f4eb;color:#37212b}body{display:grid;place-items:center;min-height:90vh}</style>
-<p role="status">Opening the front desk…</p>
+STYLE = """<style nonce="NONCE">html{color-scheme:dark;background:#211b20;color:#fff2dc;font:17px/1.6 system-ui,sans-serif}
+html.light{color-scheme:light;background:#f8f4eb;color:#37212b}body{display:grid;place-content:center;min-height:90vh;margin:0 24px}
+h1{font:normal 40px/1.1 Georgia,serif;margin:0}p{max-width:34em}code{font-size:16px}</style>
+<script nonce="NONCE">document.documentElement.classList.toggle('light', localStorage.theme === 'light' ||
+  (localStorage.theme === 'system' && matchMedia('(prefers-color-scheme:light)').matches))</script>"""
+HEAD = """<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">""" + STYLE
+SIGNED_OUT = HEAD + """<title>Signed out · cathouse</title><main><h1>The front desk needs a new link</h1>
+<p>For your safety, links stop working when cathouse restarts. Open a terminal and run this to get a new one:</p>
+<p><code>cathouse frontdesk</code></p></main></html>"""
+EXCHANGE = HEAD + """<title>Sign in · cathouse</title><p role="status">Opening the front desk…</p>
 <script nonce="NONCE">
-document.documentElement.classList.toggle('light', localStorage.theme === 'light' ||
-  (localStorage.theme === 'system' && matchMedia('(prefers-color-scheme:light)').matches))
 const token = location.hash.slice(1)
 history.replaceState(null, '', '/login')
 fetch('/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token})})
@@ -302,7 +407,7 @@ fetch('/login', {method:'POST', headers:{'Content-Type':'application/json'}, bod
     if (!data.path) throw Error()
     location.replace(data.path)
   }).catch(() => document.querySelector('p').textContent =
-    'This link is invalid or expired. Run cathouse ui to get a new one.')
+    'This link is invalid or expired. Run cathouse frontdesk in a terminal to get a new one.')
 </script></html>"""
 
 
@@ -364,16 +469,20 @@ class Handler(BaseHTTPRequestHandler):
 
         cookies = SimpleCookie(self.headers.get("Cookie", ""))
         if "desk" not in cookies or not hmac.compare_digest(cookies["desk"].value.encode(), s.cookie.encode()):
-            return self.reply(401, {"error": "Sign in again with cathouse ui."})
+            if "text/html" in self.headers.get("Accept", ""):
+                return self.reply(401, SIGNED_OUT)
+            return self.reply(401, {"error": "This page is signed out. Run cathouse frontdesk in a terminal to get a new link."})
         if not post:
             if self.path == s.route:
                 return self.reply(200, PAGE.read_text())
             if self.path == s.route + "status":
                 return self.reply(200, status())
-            if self.path == s.route + "device":
-                return self.reply(200, device)
+            if self.path in (s.route + "login/claude", s.route + "login/codex"):
+                return self.reply(200, logins[self.path.rpartition("/")[2]])
         elif self.path == s.route + "action":
             data = self.body()
+            if data.get("action") == "login":   # may run for minutes, so it doesn't hold the lock
+                return self.reply(200, login(data))
             with changes:
                 result = action(data)
             return self.reply(200, result)
@@ -382,6 +491,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             self.handle_request()
+        except Conflict as error:
+            self.reply(409, {"error": str(error), "conflict": True})
         except Problem as error:
             self.reply(400, {"error": str(error)})
         except (ValueError, RecursionError):

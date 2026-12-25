@@ -36,7 +36,7 @@ class FrontDesk(unittest.TestCase):
 echo "$@" >> "$HOME/calls"
 echo '{OLD}' >&2
 case "$1" in
-  list) echo 'cathouse-123456789abc,STOPPED,,/project,false' ;;
+  list) echo "cathouse-123456789abc,STOPPED,,/project,false,$(cat "$HOME/uuid" 2>/dev/null || echo uuid-1)" ;;
   --user) echo active ;;
   pair) echo 'http://localhost:3780/pair#example' ;;
   *) exit 1 ;;
@@ -91,6 +91,9 @@ esac
             conn.close()
 
     def send(self, expected=200, **data):
+        if data["action"] in ("model", "limits") and "rev" not in data:   # what an up-to-date page sends
+            now = self.status()
+            data["rev"] = now["limitsRev"] if data["action"] == "limits" else now["models"][data["provider"]]["rev"]
         return json.loads(self.request(self.route + "action", data, expected)[0])
 
     def status(self):
@@ -110,10 +113,12 @@ esac
         self.request("/login", {"token": OLD}, 403)
         self.request("/login", {"token": self.token}, 403, Origin="null")
         self.request("/login", expected=403, Host="attacker.test")
-        for endpoint in ("", "status", "device", "action"):
+        for endpoint in ("", "status", "login/claude", "login/codex", "action"):
             self.request(self.route + endpoint, expected=401, Cookie="")
             self.request(self.route + endpoint, expected=403, Origin="https://attacker.test")
             self.request(self.route + endpoint, expected=403, Host="localhost:9999")
+        page, _ = self.request(self.route, expected=401, Cookie="", Accept="text/html")
+        self.assertIn("cathouse frontdesk", page)
         action = self.route + "action"
         self.request(action, {}, 401, Cookie="desk=bad")
         self.request(action, {}, 403, Origin="")
@@ -128,7 +133,7 @@ esac
         self.assertEqual(headers["Referrer-Policy"], "no-referrer")
 
     def test_models_and_atomic_file(self):
-        self.assertEqual(self.status()["models"]["claude"], {"method": "api", "address": None, "set": True})
+        self.model("claude", method="api", address=None, set=True, login=False)
         with self.env.open() as before:
             self.send(action="model", provider="claude", method="plan", key=NEW)
             self.assertIn(OLD, before.read())
@@ -136,20 +141,48 @@ esac
         self.assertEqual(self.env.read_text(), PRESERVE + f"CATHOUSE_CODEX_KEY={OLD}\n"
                          f"CATHOUSE_CODEX_URL=https://example.test/v1\nCLAUDE_CODE_OAUTH_TOKEN={NEW}\n")
         for provider in ("codex", "claude"):
-            for method in ("gateway", "api", "plan"):
+            for method in ("gateway", "api", "plan")[:3 if provider == "claude" else 2]:
                 self.send(action="model", provider=provider, method=method,
                           url="https://gateway.example/v1", key=NEW)
-                models = self.status()["models"]
                 # Claude Code adds /v1 itself, and Codex expects it.
                 address = {"gateway": "https://gateway.example" + ("/v1" if provider == "codex" else ""),
                            "api": "https://api.openai.com/v1" if provider == "codex" else None}.get(method)
-                self.assertEqual(models[provider], {"method": method, "address": address, "set": not
-                                 (provider == "codex" and method == "plan")})
+                self.model(provider, method=method, address=address, set=True, login=False)
+        self.send(400, action="model", provider="codex", method="plan")   # not signed in yet
+        (self.folder / "codex").mkdir()
+        (self.folder / "codex/auth.json").write_text(OLD)
+        self.send(action="model", provider="codex", method="plan")
+        self.model("codex", method="plan", address=None, set=True, login=True)
         self.assertEqual(self.env.read_text(), PRESERVE + f"CLAUDE_CODE_OAUTH_TOKEN={NEW}\n")
         self.send(action="limits", cpu=3, memory=4, disk=12, running=2, idle=45)
         self.assertIn("CATHOUSE_IDLE=2700\n", self.env.read_text())
         self.assertIn("CATHOUSE_DISK=12GiB\n", self.env.read_text())
         self.assertEqual(self.status()["limits"]["memory"], 4)
+
+    def model(self, provider, **expected):
+        actual = self.status()["models"][provider]
+        self.assertEqual({k: actual[k] for k in expected}, expected)
+
+    def test_stale_pages(self):
+        old = self.status()
+        self.send(action="model", provider="codex", method="api", key=NEW)
+        self.send(action="limits", cpu=3, memory=4, disk=12, running=2, idle=45)
+        saved = self.env.read_bytes()
+        self.send(409, action="model", provider="codex", method="gateway", key=OTHER, url="http://localhost:1",
+                  rev=old["models"]["codex"]["rev"])
+        self.send(409, action="limits", cpu=1, memory=1, disk=1, running=1, idle=1, rev=old["limitsRev"])
+        self.assertEqual(self.env.read_bytes(), saved)
+        # A container that replaced the one on the page must never be touched.
+        (self.folder / "uuid").write_text("uuid-2")
+        for cmd in ("kickout", "roundtwo", "pullout"):
+            self.send(409, action=cmd, name="cathouse-123456789abc", id=old["sessions"][0]["id"])
+        self.send(409, action="kickout", name="cathouse-aaaaaaaaaaaa", id="uuid-2")
+        self.assertNotIn("delete", (self.folder / "calls").read_text())
+
+    def test_login_input(self):
+        for data in (dict(provider="pi", step="start"), dict(provider="claude", step="code", code="x\nrm")):
+            result = self.request(self.route + "action", {"action": "login", **data}, 400 if data["provider"] == "pi" else 200)
+        self.assertEqual(json.loads(result[0]), {"state": "idle"})   # nothing is running, so there's nothing to type into
 
     def test_validation(self):
         original = self.env.read_bytes()
@@ -162,7 +195,9 @@ esac
         for name in ("cathouse-base", "cathouse-123456789abc\n", "bad;exit", "-f", [], None):
             self.send(400, action="kickout", name=name)
         self.send(400, action="exec", name="cathouse-123456789abc")
-        self.assertFalse((self.folder / "calls").exists())
+        # Reading the status is fine. Nothing may have been changed.
+        for call in (self.folder / "calls").read_text().splitlines():
+            self.assertRegex(call, r"^(list|query|--user is-active) ")
         self.assertEqual(self.env.read_bytes(), original)
 
     def test_safe_output(self):
