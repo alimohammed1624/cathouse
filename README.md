@@ -93,6 +93,9 @@ Claude Code or Codex, because the providers don't allow that.
 - If you have T3 Code, runs a second server on port 3780, next to your normal one.
 - Runs a small settings page on port 3781, reachable only from this computer.
 - Keeps agent history and settings in `~/.t3-cathouse`.
+- Keeps itself in `~/.local/share/cathouse`. If your Codex or Node can't run in the containers, it gets its own
+  copies there, up to 700 MB.
+- On Arch, sets aside user IDs for containers in `/etc/subuid` and `/etc/subgid`, as Ubuntu does by itself.
 
 </details>
 
@@ -188,7 +191,7 @@ running command, a preview in use or an `overnight` keeps one going.
 
 - Sessions in the same project share its Git branches and settings, as Git worktrees normally do.
 - Repositories made with `git clone --shared` don't work in a session, because their files are elsewhere.
-- On a Mac, Docker Desktop needs a paid plan at larger companies.
+- On a Mac, Docker Desktop needs a paid plan at larger companies, and only projects inside your home folder work.
 - On Linux, files an agent creates with `sudo` inside the project folder belong to root on your computer too.
 
 </details>
@@ -215,7 +218,8 @@ chat gets its own container automatically, and they all show up as a single mach
 
 1. Install T3 Code 0.1.17 or newer as the `t3` command, then run the cathouse installer. It finishes
    with a link.
-2. In T3 Code, open **Settings → Environments → Add environment** and paste the link.
+2. In T3 Code, open **Settings → Environments → Add environment** and paste the link. It shows up under your
+   computer's name.
 3. Press **Ctrl+K**, choose **Add project → Git URL** and paste a repo's address.
 4. Say something. The chat gets its own Git worktree and container, and starts working.
 

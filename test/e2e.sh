@@ -90,6 +90,8 @@ if [ -x "$HOME/.local/share/cathouse/bin/pi-real" ]; then
 fi
 mkdir "$W/doomed"; $C run "$W/doomed" true </dev/null; rmdir "$W/doomed"
 check "a deleted folder's session can be removed" "$($C checkout "$W/doomed" 2>&1; $C lineup | grep -c doomed)" "0"
+check "lineup says what's kept on" "$($C overnight "$W/plain"; $C lineup | grep "/plain$"; $C overnight "$W/plain" off)" "running, kept on"
+check "says when setup didn't finish" "$(CATHOUSE_BASE=cathouse-base/nothing PATH=$W/half:$PATH; mkdir -p "$W/half" "$W/never"; printf '#!/bin/sh\ncase "$*" in "snapshot list cathouse-base"*) exit 0 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/half/incus"; chmod +x "$W/half/incus"; CATHOUSE_BASE=$CATHOUSE_BASE PATH=$PATH $C run "$W/never" true </dev/null 2>&1)" "setup didn't finish"
 check "won't share this computer's system folders" "$(for d in /etc /var /usr/bin /boot; do $C run $d true </dev/null 2>&1; done | grep -c "can't be shared")" "4"
 check "won't create a session on /tmp" "$(mkdir -p "/tmp/p$X"; $C warmup "tmp$X" "/tmp/p$X" 2>&1; rmdir "/tmp/p$X")" "can't be shared"
 mkdir "$W/elsewhere"; ln -s "$(readlink -f "$(command -v claude)")" "$W/elsewhere/claude"; mv "${C%/*}/claude-real" "$W/claude-real"; ln -s "$W/elsewhere/claude" "${C%/*}/claude-real"

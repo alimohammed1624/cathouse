@@ -305,7 +305,9 @@ start() { # thread-id cwd
     made=
     if [ -z "$exists" ]; then
       made=1
-      copy_base "$n" "$1" "$cwd" || { failed "couldn't make a container for this session."; exit 1; }
+      copy_base "$n" "$1" "$cwd" || {
+        [ -n "$(incus snapshot list cathouse-base -c n -f csv </dev/null 2>/dev/null)" ] || { die "setup didn't finish. Run the cathouse installer again."; exit 1; }
+        failed "couldn't make a container for this session."; exit 1; }
       equip "$n" && sync_mounts "$n" "$cwd" && sync_gateways "$n" || { ! storage_full || die "$FULL"; q delete -f "$n" 2>/dev/null; exit 1; }
     else
       # Claude and Codex get different folders from Pi and OpenCode, so they can't use one container at the same time.
@@ -431,16 +433,16 @@ lineup() {
     while IFS=$'\t' read -r n state mem cwd; do
       if [[ $cwd == "$T3_HOME"/worktrees/* ]]; then cwd=${cwd#"$T3_HOME/worktrees/"}; cwd=${cwd%-????????????????}; fi
       cwd=${cwd/#"$HOME"/\~}
-      ports=; [ "$state" != running ] || for f in "$RUN/ports/$n-"*.at; do [ ! -e "$f" ] || ports+="${ports:+ }localhost:$(<"$f")"; done
+      ports=; [[ $state != running* ]] || for f in "$RUN/ports/$n-"*.at; do [ ! -e "$f" ] || ports+="${ports:+ }localhost:$(<"$f")"; done
       echo "$n|$state|$mem|${ports:--}|$cwd"
-    done < <(incus list '^cathouse-[0-9a-f]{12}$' -f json </dev/null | jq -r '.[] | [.name, (.status | ascii_downcase),
+    done < <(incus list '^cathouse-[0-9a-f]{12}$' -f json </dev/null | jq -r '.[] | [.name, (.status | ascii_downcase) + (if .config["user.cathouse.keep"] == "true" then ", kept on" else "" end),
       (.state.memory.usage // 0 | if . > 0 then "\(. / 1048576 | floor)MiB" else "-" end), .config["user.cathouse.cwd"] // "-"] | join("\t")')
   } | column -t -s '|'
 }
 thread_of() { incus config get "$(name_of "$1")" user.cathouse.thread </dev/null; }
 folder() { # path -> its full path, if it can be shared
   local path why
-  [ -d "$1" ] && path=$(realpath -e "$1") || { die "there's no folder at $1"; return 1; }
+  [ -d "$1" ] && path=$(realpath -e "$1") || { die "there's no folder at $1${MAC:+. On a Mac, only folders inside your home folder can be used}"; return 1; }
   why=$(private "$path"); [ -z "$why" ] || { die "$why"; return 1; }
   echo "$path"
 }

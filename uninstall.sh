@@ -83,5 +83,6 @@ if [ -e /etc/sysctl.d/60-cathouse.conf ] || [ -e /etc/systemd/system/cathouse-ne
 fi
 command -v pacman >/dev/null 2>&1 && remove="pacman -Rns incus" || remove="apt purge incus-base incus-client"
 say "gone. Incus was left alone, as other things may use it. If nothing does:  sudo $remove"
+echo "  The storage that containers used stays with it, in /var/lib/incus. After removing Incus, you can delete that folder too."
 echo "  You're still in the incus-admin group, which is equivalent to root access. To leave it:  sudo gpasswd -d $(id -un) incus-admin"
 echo "  Your services still keep running after you log out. To change that:  loginctl disable-linger"
