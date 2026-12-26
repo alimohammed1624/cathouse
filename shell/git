@@ -6,14 +6,23 @@ while [[ ${args[i]:-} == -* ]]; do   # options before the command, such as -C fo
   [ "${args[i]}" != -C ] || there+=("${args[i + 1]:-.}")
   case ${args[i]} in -C|-c|--git-dir|--work-tree|--namespace|--config-env) i=$((i + 2)) ;; *) i=$((i + 1)) ;; esac
 done
-if [ "${args[i]:-}" = worktree ]; then
+# An alias of your own can stand for it too.
+words=("${args[i]:-}")
+for _ in 1 2 3 4 5; do
+  [ -n "${words[0]}" ] && [ "${words[0]}" != worktree ] && to=$(/usr/bin/git "${args[@]:0:i}" config --get "alias.${words[0]}" 2>/dev/null) && [[ $to != !* ]] || break
+  read -ra to <<<"$to"; words=("${to[@]}" "${words[@]:1}")
+done
+if [ "${words[0]}" = worktree ]; then
+  args=("${args[@]:0:i}" "${words[@]}" "${args[@]:i + 1}")
   case ${args[i + 1]:-} in
     prune) echo "cathouse: the project's other worktrees can't be seen from this container, so nothing was pruned. Run this outside it." >&2; exit ;;
     remove|move)
+      options=1
       for ((n = i + 2; n < ${#args[@]}; n++)); do
-        [[ ${args[n]} == -* ]] && continue
+        [ "$options${args[n]}" != 1-- ] || { options=; continue; }
+        [ -z "$options" ] || [[ ${args[n]} != -* ]] || continue
         # Git also takes the end of a path, so a folder here called src could mean another session's worktree. The full path can't.
-        full=$(exec 2>/dev/null; for place in "${there[@]}"; do cd "$place" || exit; done; cd "${args[n]}" && [ -f .git ] && pwd -P) || {
+        full=$(exec 2>/dev/null; for place in "${there[@]}"; do cd -- "$place" || exit; done; cd -- "${args[n]}" && [ -f .git ] && pwd -P) || {
           echo "cathouse: there's no worktree at ${args[n]} that this container can see. Run this outside it." >&2; exit 1; }
         args[n]=$full; break
       done ;;

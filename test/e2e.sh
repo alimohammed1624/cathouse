@@ -409,16 +409,29 @@ mkdir "$W/suffix"; git -C "$W/suffix" init -q -b main; mkdir "$W/suffix/src"; ec
 git -C "$W/suffix" worktree add -q "$W/src"; git -C "$W/suffix" worktree add -q "$W/suffix/own"
 check "a folder's name can't stand for another session's worktree" "$($C run "$W/suffix" git worktree remove src </dev/null 2>&1; git -C "$W/src" status --short --branch)" "## src"
 check "and removing one that's here still works" "$($C run "$W/suffix" sh -c 'cd src && git worktree remove ../own && echo removed' </dev/null 2>&1; ls -d "$W/suffix/own" 2>&1)" "removed"
+git -C "$W/suffix" worktree add -q -b old "$W/-old"; mkdir "$W/suffix/-old" "$W/suffix/docs"; git -C "$W/suffix" worktree add -q "$W/docs"; git -C "$W/suffix" config alias.wt worktree
+$C run "$W/suffix" sh -c 'git worktree remove -- -old; git wt remove docs; git wt prune' </dev/null >/dev/null 2>&1
+check "not with a dash in front, nor through an alias" "$(git -C "$W/-old" status --short --branch 2>&1) $(git -C "$W/docs" status --short --branch 2>&1)" "## old ## docs"
 "$C" rm "$W/suffix"
 mkdir "$W/bare"; t3 project add --base-dir "$B" "$W/bare" </dev/null >/dev/null
 check "chats can't share a project without Git" "$(timeout $D t3 thread start --base-dir "$B" "$W/bare" hello --title "bare$X" --provider claudeAgent --model claude-sonnet-5-6 --wait --json </dev/null 2>/dev/null | head -1)" "isn't a Git repository"
+mkdir -p "$B/scratch/promoted$X"; t3 project add --base-dir "$B" "$B/scratch/promoted$X" </dev/null >/dev/null
+check "nor a scratch folder made into a project" "$(timeout $D t3 thread start --base-dir "$B" "$B/scratch/promoted$X" hello --title "pro$X" --provider claudeAgent --model claude-sonnet-5-6 --wait --json </dev/null 2>/dev/null | head -1)" "isn't a Git repository"
+T1=$(timeout $D t3 thread start --base-dir "$B" "$W/bare" hello --title "old$X" --provider claudeAgent --model claude-sonnet-5-6 --wait --json </dev/null 2>/dev/null | head -1 | jq -r .threadId); CATHOUSE_ALLOW_SHARED=1 $C start "$T1" "$W/bare" >/dev/null   # as an older version would have
+check "nor one that an older version let in" "$(say "$T1" hello)" "isn't a Git repository"
+"$C" rm "$T1"; T1=; rmdir "$B/scratch/promoted$X"
 printf 'CATHOUSE_CODEX_URL=http://127.0.0.1:9/v1\nCATHOUSE_CODEX_KEY=saved-key\n' >"$W/pair"
 pair() { env -u CATHOUSE_CODEX_URL -u CATHOUSE_CODEX_KEY CATHOUSE_ENV="$W/pair" "$@" "$C" run "$W/plain" sh -c 'echo "[$CATHOUSE_CODEX_URL $CATHOUSE_CODEX_KEY]"' </dev/null 2>/dev/null; }
 check "a saved key never goes to an address from elsewhere" "$(pair CATHOUSE_CODEX_URL=http://127.0.0.1:7/v1)" "[http://127.0.0.1:7/v1 none]"
 check "nor another key to the saved address" "$(pair CATHOUSE_CODEX_KEY=other-key)" "[http://127.0.0.1:9/v1 saved-key]"
 new "own$X" "CODEWORD-own$X" >"$W/a"; T1=$(jq -r .threadId "$W/a"); printf 'sleep 12; echo finished >/tmp/finished\n' | $C visit "$T1" >/dev/null 2>&1 & sleep 7
 CATHOUSE_IDLE=3 "$C" clean >/dev/null 2>&1; wait $!
-check "your own command keeps a chat's container going" "$($C run "$W/plain" true </dev/null; incus exec "$($C name "$T1")" -- cat /tmp/finished </dev/null 2>&1)" "finished"
+check "your own command keeps a chat's container going" "$(incus exec "$($C name "$T1")" -- cat /tmp/finished </dev/null 2>&1)" "finished"
+$C exec "$T1" "$(tree "own$X")" claude -p 'RUN: sleep 12; echo by-hand >/tmp/finished' --dangerously-skip-permissions </dev/null >/dev/null 2>&1 & sleep 8
+CATHOUSE_IDLE=3 "$C" clean >/dev/null 2>&1; wait $!
+check "and so does an agent you started there" "$(incus exec "$($C name "$T1")" -- cat /tmp/finished </dev/null 2>&1)" "by-hand"
+sleep 4; CATHOUSE_IDLE=3 "$C" clean >/dev/null 2>&1
+check "but not the one T3 Code keeps ready" "$(state "$T1")" "STOPPED"
 "$C" rm "$T1"; T1=
 # What the page asks for is only done to the container it showed.
 mkdir "$W/shown"; $C run "$W/shown" true </dev/null
