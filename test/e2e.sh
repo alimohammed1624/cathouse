@@ -127,8 +127,9 @@ cp "$(readlink -f ~/.local/bin/claude)" "$W/claude-new"; chmod +x "$W/claude-new
 check "an agent's update doesn't disturb a running session" "$($C run "$W/plain" sh -c 'sleep 4; ls made && pwd' </dev/null 2>&1 & sleep 2; CATHOUSE_REAL_CLAUDE=$W/claude-new $C run "$W/plain" true </dev/null; wait $!)" "$W/plain"
 wait
 export GIT_CONFIG_GLOBAL=$W/gitconfig; git config --global user.name "Some One"; git config --global user.email one@example.invalid
+$C run "$W/plain" git init -q </dev/null
 [ -e /etc/cathouse-mac ] ||   # there, it's whoever the Mac says you are
-check "agents commit as you" "$($C run "$W/plain" sh -c 'git init -q; git commit -q --allow-empty -m x; git log -1 --format="%an <%ae>"' </dev/null 2>&1)" "Some One <one@example.invalid>"
+check "agents commit as you" "$($C run "$W/plain" sh -c 'git commit -q --allow-empty -m x; git log -1 --format="%an <%ae>"' </dev/null 2>&1)" "Some One <one@example.invalid>"
 git -C "$W/plain" config user.name Local
 check "but a repository's own name wins" "$($C run "$W/plain" sh -c 'git commit -q --allow-empty -m y; git log -1 --format=%an' </dev/null 2>&1)" "Local"
 unset GIT_CONFIG_GLOBAL; rm -rf "$W/plain/.git"
