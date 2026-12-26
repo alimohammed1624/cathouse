@@ -241,6 +241,8 @@ def private(path):
     for home in filter(None, (HOME, MAC)):
         if within(home, path):
             return "that would share your whole home folder, with everything in it. Choose a project folder inside it."
+        if any(within(path, home + own) or within(home + own, path) for own in ("/.ssh", "/.gnupg", "/.local/share/cathouse/bin")):
+            return "that folder holds keys or cathouse itself. Choose a project folder."
     if any(within(path, T3_HOME + "/" + own) and path != T3_HOME + "/" + own for own in ("worktrees", "scratch")):   # a chat's own; the second kind has no project
         return None
     if any(within(path, own) or within(own, path) for own in (T3_HOME, HOME + "/.config/cathouse")):
@@ -474,11 +476,12 @@ def chat(thread):
         with contextlib.closing(sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=2)) as db:
             row = db.execute("""select strftime('%s','now') - strftime('%s', archived_at), deleted_at is not null, strftime('%s','now') - strftime('%s', updated_at),
                 exists(select 1 from orchestration_v2_projection_runs r where r.thread_id = t.thread_id and r.completed_at is null), payload_json,
-                (select workspace_root from projection_projects p where p.project_id = json_extract(t.payload_json, '$.projectId'))
+                (select workspace_root from projection_projects p where p.project_id = json_extract(t.payload_json, '$.projectId')),
+                exists(select 1 from orchestration_v2_projection_provider_threads p where p.thread_id = t.thread_id and json_array_length(p.payload_json, '$.pendingBackgroundTasks') > 0)
                 from orchestration_v2_projection_threads t where thread_id = ?""", (thread,)).fetchone()
     except sqlite3.Error:
         raise Failure("can't read T3 Code's database, so nothing was changed")
-    return row and dict(archived=row[0], deleted=bool(row[1]), idle=row[2] or 0, busy=bool(row[3]), about=json.loads(row[4] or "{}"), project=row[5] or "")
+    return row and dict(archived=row[0], deleted=bool(row[1]), idle=row[2] or 0, busy=bool(row[3] or row[6]), background=bool(row[6]), about=json.loads(row[4] or "{}"), project=row[5] or "")
 
 
 def commands(name):
@@ -568,6 +571,8 @@ def own_checkout(scope, thread, cwd):
     """Whether this is a project's own checkout, which others would share."""
     if env.get("CATHOUSE_ALLOW_SHARED") == "1" or thread == f"folder:{cwd}":
         return False
+    if os.path.dirname(scope) == T3_HOME + "/scratch":   # a chat without a project, which may have started a repository
+        return False
     if os.path.isdir(scope + "/.git"):
         return True
     # A project can itself be a worktree, which looks the same as one made for a chat.
@@ -648,8 +653,11 @@ def start(thread, path, profile=None, fresh=False, is_chat=None):
                 room.remember(chat="true")
             if not made:
                 # Claude and Codex get different folders from Pi and OpenCode, so they can't use one container at the same time.
-                if profile != was and commands(name):
-                    raise Failure("another agent is still running in this session. Wait for it to finish, or give each agent its own Git worktree.")
+                if profile != was and (working := commands(name)):
+                    # T3 Code keeps a chat's last agent around after its turn, so that one can go.
+                    if not is_chat or any(b"-t" in args[3:5] for args in working) or (chat(thread) or {"background": True})["background"]:
+                        raise Failure("another agent or a terminal is still open in this session. Close it first, or give each agent its own Git worktree.")
+                    halt(room)
                 # A session keeps its folder. Only T3 Code moves a chat to another worktree, or somebody a project to another place.
                 scope = room.about.get("scope", "")
                 here = os.path.isdir(scope)

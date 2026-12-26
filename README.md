@@ -243,8 +243,8 @@ worktree.
 - Use the providers the installer sets up. Ones you add yourself can bypass cathouse.
 - Push from the app's Git menu. The file viewer, Git actions and browser run outside the containers. On a Mac,
   push a chat's branch from the Mac instead, as the menu has no access to your GitHub login there.
-- With Codex installed, T3 Code uses it for automatic titles and branch names. That doesn't work here, so it
-  warns that it couldn't rename the branch. It's harmless.
+- With Codex installed, T3 Code uses it for every chat's automatic title and branch name. That doesn't work here,
+  so each new chat warns that its branch couldn't be renamed. It's harmless.
 - If your router or proxy started after T3 Code, Pi and OpenCode have no models at first. They come back by
   themselves within about five minutes while T3 Code is open, or at once with **Refresh provider status** in T3 Code's settings.
 - Cleanup reads T3 Code's internal database, and the wrappers rely on how T3 Code talks to each

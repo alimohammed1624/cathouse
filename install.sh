@@ -24,9 +24,13 @@ have() { command -v "$1" >/dev/null 2>&1; }
 has_pool() { incus query /1.0/storage-pools </dev/null 2>/dev/null | grep -q /storage-pools/; }   # some versions print help, and succeed, when Incus is stopped
 has_tty() { (: </dev/tty) 2>/dev/null; }
 ask() { printf '%s' "$1" >/dev/tty; IFS= read -r REPLY </dev/tty || REPLY=; }
-dots() { while [ -t 1 ] && sleep 3; do printf .; done; }   # something to look at while it works
-secret() { stty -echo </dev/tty; ask "$1"; stty echo </dev/tty; echo >/dev/tty; }
-save() { [ -z "$2" ] || printf '%s=%s\n' "$1" "$2" >>"$env"; }
+dots() { while [ -t 1 ] && sleep 3 && kill -0 $$ 2>/dev/null; do printf .; done; }   # something to look at while it works
+secret() { # reads in a subshell, as the trap would otherwise wait for Enter
+  trap 'stty echo </dev/tty; echo >/dev/tty; exit 130' INT
+  stty -echo </dev/tty; REPLY=$(trap - INT; ask "$1"; printf %s "$REPLY"); stty echo </dev/tty; echo >/dev/tty
+  trap - INT
+}
+save() { [ -z "$2" ] || { [ -z "$(tail -c 1 "$env" 2>/dev/null)" ] || echo >>"$env"; printf '%s=%s\n' "$1" "$2" >>"$env"; }; }
 gateway() { # may already have one, from the question before
   [ -z "${url:-}" ] && ask "Address, such as http://localhost:8317: " || ask "Address (Enter for $url as well): "
   [ -n "$REPLY" ] || return 0

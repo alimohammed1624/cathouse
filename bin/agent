@@ -147,12 +147,13 @@ if agent == "pi":
         models = pi_models(root)
         settings = root / "settings.json"
         chosen = settings.is_file() and json.loads(settings.read_text() or "{}").get("defaultModel")
+        logins = root / "auth.json"   # Pi makes an empty one
         # Start on the gateway until something else is chosen. A resumed session keeps its own model.
         if models and not chosen and (not args or args[0].startswith("-")) and not given(
                 "--model", "--provider", "--models", "-c", "--continue", "-r", "--resume", "--session", "--fork", "--list-models"):
             provider = next(iter(models))
             args = ["--provider", provider, "--model", favourite(models[provider]), *args]
-        elif configured and not models and given("-p", "--print") and not (root / "auth.json").is_file() and not (
+        elif configured and not models and given("-p", "--print") and not (logins.is_file() and json.loads(logins.read_text() or "{}")) and not (
                 env.get("ANTHROPIC_API_KEY") or env.get("OPENAI_API_KEY")):
             sys.exit("cathouse: your gateway gave no models. Check that it's running, and its address and key with  cathouse frontdesk")
     node, entry = (here / "pi-node", (here / "pi-real").resolve()) if local else ("node", env["CATHOUSE_PI_ENTRY"])

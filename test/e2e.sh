@@ -370,7 +370,9 @@ check "but never their files" "$(ls -d "$(tree "arc$X")" "$(tree "del$X")" | wc 
 T1= T2=
 # A project that is itself a worktree is still one that others would share.
 git -C "$W/repo" worktree add -q -b "wt$X" "$W/wt" main; t3 project add --base-dir "$B" "$W/wt" </dev/null >/dev/null
-check "a project that's itself a worktree is refused too" "$(timeout 60 t3 thread start --base-dir "$B" "$W/wt" hello --title "wt$X" --provider claudeAgent --model claude-sonnet-5-6 --wait --json </dev/null 2>/dev/null | head -1)" "own checkout"
+T1=$(timeout 60 t3 thread start --base-dir "$B" "$W/wt" hello --title "wt$X" --provider claudeAgent --model claude-sonnet-5-6 --wait --json </dev/null 2>/dev/null | head -1 | jq -r .threadId)
+check "a project that's itself a worktree is refused too" "$(T3CODE_THREAD_ID=$T1 $C start "$T1" "$W/wt" 2>&1)" "the project's own checkout"
+"$C" rm "$T1"; T1=
 # Interrupted at every awkward moment.
 mkdir "$W/cut"; f=$($C name "folder:$W/cut"); real=$(command -v incus)
 printf '#!/bin/sh\n%s "$@"; s=$?; case "$1" in copy) kill -9 $PPID ;; esac; exit $s\n' "$real" >"$W/bin/incus"
@@ -390,7 +392,7 @@ fi
 "$C" rm "$W/cut"
 # What the page asks for is only done to the container it showed.
 mkdir "$W/shown"; $C run "$W/shown" true </dev/null
-check "the page can't act on a container that was replaced" "$(CATHOUSE_EXPECT=another $C checkout "$W/shown" 2>&1; $C lineup | grep -c /shown)" "fresh container in the meantime
+check "the page can't act on a container that was replaced" "$(CATHOUSE_EXPECT=another $C checkout "$W/shown" 2>&1 | grep -c "in the meantime"; $C lineup | grep -c /shown)" "1
 1"
 "$C" rm "$W/shown"
 # The uninstaller, let loose on a copy with everything outside it faked: "delete history" never touches a working copy.

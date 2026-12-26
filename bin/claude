@@ -59,8 +59,8 @@ def send(**message):
 
 # If T3's first request is still waiting, Claude never ran. Answer it, then fail the turn with the reason.
 if status > 0:
+    message = receive(2 if reason else 0)
     reason = reason or last or "cathouse: Claude couldn't start in this chat's container"
-    message = receive(2)
     if message.get("type") == "control_request" and message["request"].get("subtype") == "initialize":
         if unstarted:
             unstarted.touch()

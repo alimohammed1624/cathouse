@@ -30,11 +30,19 @@ lock = threading.Lock()
 listeners = set()
 
 
-def one(db, sql, value):
+class StartupError(Exception):
+    pass
+
+
+def every(db, sql, *values):
     with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
-        rows = conn.execute(sql, (value,)).fetchall()
+        return conn.execute(sql, values).fetchall()
+
+
+def one(db, sql, value):
+    rows = every(db, sql, value)
     if len(rows) != 1:
-        raise ValueError("missing or ambiguous chat worktree")
+        raise ValueError("missing or ambiguous session")
     return rows[0][0]
 
 
@@ -52,11 +60,18 @@ def owner(path, query, body):
         directory = one(db, "select directory from session_v2 where id=?", sid)
     if not directory:
         raise ValueError("missing OpenCode directory")
-    thread = one(HOME / "userdata/statev2.sqlite", """
-        select thread_id from orchestration_v2_projection_threads
-        where json_extract(payload_json,'$.worktreePath')=? and deleted_at is null and archived_at is null
-        and json_extract(payload_json,'$.lineage.parentThreadId') is null""", directory)
-    return thread, directory
+    chats = every(HOME / "userdata/statev2.sqlite", """
+        select t.thread_id, json_extract(t.payload_json,'$.lineage.parentThreadId'), exists(
+            select 1 from orchestration_v2_projection_provider_threads p where p.thread_id=t.thread_id
+            and p.driver='opencode' and json_extract(p.payload_json,'$.nativeThreadRef.nativeId')=?)
+        from orchestration_v2_projection_threads t
+        where json_extract(t.payload_json,'$.worktreePath')=? and t.deleted_at is null and t.archived_at is null""", sid, directory)
+    # Several chats can share a folder, such as a fork and the one it came from. The session says which, or else it's the first one.
+    for match in ([c for c in chats if c[2]], chats, [c for c in chats if not c[1]]):
+        if len(match) == 1:
+            return match[0][0], directory
+    raise StartupError("cathouse: " + ("several chats use this folder. Start this one in a new worktree." if chats else
+                       "this session uses the project's own checkout, which others would share. Start it in a new worktree."))
 
 
 class GuestConnection(http.client.HTTPConnection):
@@ -65,8 +80,12 @@ class GuestConnection(http.client.HTTPConnection):
         self.sock.connect(self.host)
 
 
-class StartupError(Exception):
-    pass
+def failure(sid, reason):
+    now = int(time.time() * 1000)
+    event = dict(type="session.execution.failed", id=f"evt_{now}", created=now, durable=dict(aggregateID=sid, seq=0, version=1),
+                 data=dict(sessionID=sid, error=dict(type="cathouse", message=reason)))
+    for client in listeners.copy():
+        client.put(f"data: {json.dumps(event)}\n\n".encode())
 
 
 class Server:
@@ -130,18 +149,24 @@ class Server:
 
     def events(self, proc, response):
         # Keep complete SSE frames together when two rooms are talking at once.
+        working = set()
         try:
             frame = bytearray()
             for line in response:
                 frame.extend(line)
+                if line.startswith(b"data:") and b'"session.execution.' in line:
+                    event = json.loads(line[5:])
+                    (working.add if event["type"].endswith(".started") else working.discard)(event["data"]["sessionID"])
                 if line.strip():
                     continue
                 for client in listeners.copy():
                     client.put(bytes(frame))
                 frame.clear()
-        except (OSError, http.client.HTTPException):
+        except (OSError, http.client.HTTPException, ValueError, KeyError):
             pass
         finally:
+            for sid in working:   # or T3 waits for them forever
+                failure(sid, "cathouse: the container stopped while OpenCode was working. Send another message to go on.")
             proc.stdin.close()
             proc.wait()
 
@@ -226,11 +251,7 @@ class Handler(BaseHTTPRequestHandler):
             ident = json.loads(body).get("id") if prompt and body else None
             if ident and self.command == "POST" and listeners:
                 sid, now = prompt[1], int(time.time() * 1000)
-                event = dict(type="session.execution.failed", id=f"evt_{now}", created=now,
-                             durable=dict(aggregateID=sid, seq=0, version=1),
-                             data=dict(sessionID=sid, error=dict(type="cathouse", message=str(error))))
-                for client in listeners.copy():
-                    client.put(f"data: {json.dumps(event)}\n\n".encode())
+                failure(sid, str(error))
                 status, kind = 200, "application/json"
                 item = dict(id=ident, sessionID=sid, type="user", delivery="steer",
                             time=dict(created=now), payload=dict(text=""))

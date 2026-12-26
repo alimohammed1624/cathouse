@@ -51,7 +51,7 @@ else:
     proc = subprocess.Popen([binary / "opencode", "serve", "--port=0"], stdout=subprocess.PIPE, text=True)
     try:
         url = proc.stdout.readline().strip().split()[-1]
-        for auth, code in ((False, 401), (True, 502)):
+        for auth, code in ((False, 401), (True, 400)):
             try:
                 request("", dict(location=dict(directory=shared)), auth)
                 raise AssertionError("unsafe request accepted")

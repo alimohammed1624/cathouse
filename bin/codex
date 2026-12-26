@@ -47,6 +47,7 @@ class Server:
         self.pending = {}
         self.approvals = {}
         self.commands = {}  # process id -> turn id
+        self.turns = {}     # native thread id -> the turn it's working on
         self.reader = asyncio.create_task(self.receive())
 
     def send(self, message):
@@ -100,6 +101,10 @@ class Server:
                             self.commands.pop(item["processId"], None)
                 if self.room and msg["method"] == "thread/started":
                     owners[msg["params"]["thread"]["id"]] = self
+                if msg["method"] == "turn/started":
+                    self.turns[msg["params"]["threadId"]] = msg["params"]["turn"]["id"]
+                if msg["method"] == "turn/completed":
+                    self.turns.pop(msg["params"]["threadId"], None)
                 if msg["method"] == "thread/closed":
                     tid = msg["params"]["threadId"]
                     if owners.get(tid) is self:
@@ -109,6 +114,9 @@ class Server:
             self.process.stdin.close()
             if self.room:
                 rooms.pop(self.room, None)
+            for tid, turn in self.turns.items():   # or T3 waits for them forever
+                emit(dict(method="turn/completed", params=dict(threadId=tid, turn=dict(
+                    id=turn, items=[], status="failed", error=dict(message="cathouse: the container stopped while Codex was working. Send another message to go on.")))))
             for tid, server in list(owners.items()):
                 if server is self:
                     del owners[tid]

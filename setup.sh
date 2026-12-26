@@ -19,11 +19,12 @@ T3=${CATHOUSE_T3:-$HOME/.local/bin/t3}   # set CATHOUSE_T3 to run a different ve
 # Agents run inside Ubuntu containers, so they can't need libraries that only this computer has.
 portable() { ! ldd "$1" 2>/dev/null | grep -vE '(linux-vdso|ld-linux.*|/lib(c|m|dl|rt|pthread|atomic|gcc_s|stdc\+\+))\.so|statically linked' >/dev/null; }
 # Codex's complete download. Models run commands through a helper that some other ways of installing it leave out.
+complete() { [ -x "${1%/*}/codex-code-mode-host" ] && [ -f "${1%/bin/codex}/codex-package.json" ]; }
 fetch_codex() { # version, or "latest"
   local v=$1 a get; a=codex-package-$(uname -m)-unknown-linux-musl.tar.gz; get=$HOME/.cache/cathouse; mkdir -p "$get"
   [ "$v" != latest ] || { v=$(curl -fsSLI --retry 6 --retry-all-errors -o /dev/null -w '%{url_effective}' https://github.com/openai/codex/releases/latest); v=${v##*/rust-v}; }
   CODEX=$APP/codex/bin/codex
-  [ "$("$CODEX" --version 2>/dev/null </dev/null)" != "codex-cli $v" ] || return 0
+  [ "$("$CODEX" --version 2>/dev/null </dev/null)" != "codex-cli $v" ] || ! complete "$CODEX" || return 0
   echo "cathouse: Downloading Codex $v, about 190 MB..."
   for _ in 1 2 3 4 5 6; do
     [ -t 2 ] && show=--progress-bar || show=-sS
@@ -31,6 +32,7 @@ fetch_codex() { # version, or "latest"
       rm -rf "$APP/codex.new"; mkdir -p "$APP/codex.new"
       tar -xzf "$get/$v-$a" -C "$APP/codex.new" && rm -rf "$APP/codex" && mv "$APP/codex.new" "$APP/codex" && rm -f "$get/$v-$a" && return
       rm -f "$get/$v-$a"
+    elif [ $? = 33 ]; then rm -f "$get/$v-$a"   # a proxy that can't continue a download
     fi
     sleep 3
   done
@@ -67,8 +69,13 @@ if [ -n "$PI" ]; then
   else
     package=${entry%/dist/*}
   fi
-  [ -f "$package/package.json" ] || [ -x "$package/.bin/pi" ] || { echo "Install Pi with pi.dev or npm." >&2; exit 1; }
-  portable "$(readlink -f "$(command -v node)")" || { echo "This computer's Node can't run inside the containers. Use install.sh, which gets one that can." >&2; exit 1; }
+  if [ ! -f "$package/package.json" ] && [ ! -x "$package/.bin/pi" ]; then
+    echo "Skipping Pi, because its files aren't where they should be. Install it again from pi.dev or npm." >&2; PI=
+  elif ! portable "$(readlink -f "$(command -v node)")"; then
+    echo "Skipping Pi, because this computer's Node can't run inside the containers. Use install.sh, which gets one that can." >&2; PI=
+  fi
+fi
+if [ -n "$PI" ]; then
   ln -s "$package" "$APP/bin/pi-package"
   ln -s "$(readlink -f "$(command -v node)")" "$APP/bin/pi-node"
   ln -s "$entry" "$APP/bin/pi-real"
@@ -85,9 +92,12 @@ if [ -n "$OPENCODE" ]; then
       if [ -x "$candidate" ]; then native=$(readlink -f "$candidate"); break; fi
     done
   fi
-  [ "$(head -c 4 "$native")" = $'\x7fELF' ] || { echo "Use the official OpenCode Linux installer." >&2; exit 1; }
-  ln -s "$native" "$APP/bin/opencode-real"
-  mkdir -p -m 700 "$T3_HOME/opencode"
+  if [ "$(head -c 4 "$native")" = $'\x7fELF' ]; then
+    ln -s "$native" "$APP/bin/opencode-real"
+    mkdir -p -m 700 "$T3_HOME/opencode"
+  else
+    echo "Skipping OpenCode, because it isn't the native version. Install that from opencode.ai." >&2; OPENCODE=
+  fi
 fi
 CODEX=$(command -v codex || true)
 if [ -n "$CODEX" ]; then
@@ -104,9 +114,10 @@ if [ -n "$CODEX" ]; then
 fi
 if [ -n "${CATHOUSE_CODEX:-}" ]; then
   fetch_codex "$CATHOUSE_CODEX"; ln -sfn "$CODEX" "$HOME/.local/bin/codex"
-elif command -v codex >/dev/null && { [ ! -x "$CODEX" ] || ! portable "$CODEX" || [ ! -x "$(dirname "$CODEX")/codex-code-mode-host" ] || [ ! -f "${CODEX%/bin/codex}/codex-package.json" ]; }; then
+elif command -v codex >/dev/null && { [ ! -x "$CODEX" ] || ! portable "$CODEX" || ! complete "$CODEX"; }; then
   v=$(codex --version </dev/null 2>/dev/null) || v=latest; fetch_codex "${v#codex-cli }"
 fi
+[ -n "$CLAUDE$PI$OPENCODE$CODEX" ] || { echo "None of the agents here can be used. The lines above say why." >&2; exit 1; }
 if [ -n "$CODEX" ]; then
   mkdir -p "$T3_HOME/codex"
 else
@@ -180,6 +191,7 @@ if [ -n "$CODEX" ]; then
   ln -sfn "$CODEX" "$APP/bin/codex-real"
 fi
 
+for place in HOME APP T3 T3_HOME; do declare "u$place=${!place//%/%%}"; done   # as systemd wants them
 if [ -n "$T3" ]; then
 S=$T3_HOME/userdata/settings.json; [ -f "$S" ] || echo '{}' >"$S"
 # T3 Code runs our wrappers instead of the agents. All at once or not at all: with half of it, chats would run outside containers.
@@ -196,13 +208,13 @@ cat >"$UNITS/cathouse.service" <<E
 [Unit]
 Description=T3 Code server with one container per chat
 [Service]
-Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin SHELL=$APP/shell/bash
-Environment=CATHOUSE_T3_HOME=$T3_HOME CATHOUSE_T3_PORT=$PORT CLAUDE_CONFIG_DIR=$T3_HOME/claude
-Environment=PI_CODING_AGENT_DIR=$T3_HOME/pi
-EnvironmentFile=$ENVFILE
-WorkingDirectory=$HOME
-ExecStartPre=-$APP/bin/agent wait
-ExecStart=$T3 serve --base-dir $T3_HOME --host ${CATHOUSE_BIND:-127.0.0.1} --port $PORT --no-browser
+Environment="PATH=$uHOME/.local/bin:/usr/local/bin:/usr/bin:/bin" "SHELL=$uAPP/shell/bash"
+Environment="CATHOUSE_T3_HOME=$uT3_HOME" CATHOUSE_T3_PORT=$PORT "CLAUDE_CONFIG_DIR=$uT3_HOME/claude"
+Environment="PI_CODING_AGENT_DIR=$uT3_HOME/pi"
+EnvironmentFile=${ENVFILE//%/%%}
+WorkingDirectory=$uHOME
+ExecStartPre=-"$uAPP/bin/agent" wait
+ExecStart="$uT3" serve --base-dir "$uT3_HOME" --host ${CATHOUSE_BIND:-127.0.0.1} --port $PORT --no-browser
 Restart=on-failure
 [Install]
 WantedBy=default.target
@@ -213,7 +225,7 @@ cat >"$UNITS/cathouse-ports.service" <<E
 Description=Make dev servers in sessions reachable from this computer
 [Service]
 Environment=CATHOUSE_T3_PORT=$PORT CATHOUSE_BIND=${CATHOUSE_BIND:-127.0.0.1} CATHOUSE_PORTS=${CATHOUSE_PORTS:-}
-ExecStart=$APP/bin/cathouse-ports
+ExecStart="$uAPP/bin/cathouse-ports"
 Restart=on-failure
 [Install]
 WantedBy=default.target
@@ -223,9 +235,9 @@ cat >"$UNITS/cathouse-clean.service" <<E
 Description=Stop idle containers, and remove those of archived or deleted chats
 [Service]
 Type=oneshot
-Environment=CATHOUSE_T3_HOME=$T3_HOME CATHOUSE_T3_PORT=$PORT CLAUDE_CONFIG_DIR=$T3_HOME/claude
-EnvironmentFile=$ENVFILE
-ExecStart=$APP/bin/cathouse clean
+Environment="CATHOUSE_T3_HOME=$uT3_HOME" CATHOUSE_T3_PORT=$PORT "CLAUDE_CONFIG_DIR=$uT3_HOME/claude"
+EnvironmentFile=${ENVFILE//%/%%}
+ExecStart="$uAPP/bin/cathouse" clean
 E
 cat >"$UNITS/cathouse-clean.timer" <<E
 [Timer]
@@ -238,10 +250,10 @@ cat >"$UNITS/cathouse-ui.service" <<E
 [Unit]
 Description=cathouse front desk
 [Service]
-Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
-Environment=CATHOUSE_T3_HOME=$T3_HOME CATHOUSE_T3_PORT=$PORT CATHOUSE_T3=$T3
+Environment="PATH=$uHOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="CATHOUSE_T3_HOME=$uT3_HOME" CATHOUSE_T3_PORT=$PORT "CATHOUSE_T3=$uT3"
 Environment=CATHOUSE_UI_PORT=${CATHOUSE_UI_PORT:-3781} CATHOUSE_BIND=${CATHOUSE_BIND:-127.0.0.1}
-ExecStart=$APP/bin/cathouse-ui
+ExecStart="$uAPP/bin/cathouse-ui"
 Restart=on-failure
 UMask=0077
 [Install]
