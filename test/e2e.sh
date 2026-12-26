@@ -244,7 +244,7 @@ if [ -x "${C%/*}/codex-real" ]; then
   CATHOUSE_CODEX_URL=$(sed -n 's/^CATHOUSE_CODEX_URL=//p' "$HOME/.config/cathouse/env" | tail -1)
   export CATHOUSE_CODEX_URL
   codex_chat() {
-    timeout 40 t3 thread start --base-dir "$B" "$W/repo" "CODEWORD-$1
+    timeout $D t3 thread start --base-dir "$B" "$W/repo" "CODEWORD-$1
 SHELL: $2
 RUN: cat /proc/sys/kernel/hostname > host; cat host > /tmp/cathouse-$X; sleep 1; echo shell=\$0; cat /tmp/cathouse-$X" \
       --title "$1" --worktree main --branch "$1" --provider codex --model "$model" --wait --json </dev/null | head -1

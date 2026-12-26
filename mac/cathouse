@@ -23,7 +23,9 @@ inside() { # docker-options... -- arguments; waits if the Linux side is still st
       n=0; until [ -w "$XDG_RUNTIME_DIR" ] && incus query /1.0 </dev/null >/dev/null 2>&1; do
         n=$((n + 1)); [ $n -lt 60 ] || { echo "cathouse: the Linux side did not start. See: docker logs cathouse" >&2; exit 1; }; sleep 0.5
       done
-      job=$1; shift; echo $$ >"$job"; exec "$HOME/.local/bin/cathouse" "$@"' sh "$job" "$@"
+      job=$1; shift; echo $$ >"$job"
+      [ ! -e "$job.end" ] || { rm -f "$job" "$job.end"; exit 130; }   # stopped before it began
+      exec "$HOME/.local/bin/cathouse" "$@"' sh "$job" "$@"
 }
 
 case ${1:-} in ui|frontdesk)
@@ -37,7 +39,7 @@ case ${1:-} in ui|frontdesk)
 esac
 
 # If this terminal closes, or Ctrl-C ends a pipe, stop the command inside too. Docker would leave it running. Shells only heed HUP.
-end() { docker exec cathouse sh -c 'p=$(cat "$1") && kill -HUP "$p"; rm -f "$1"' sh "$job" >/dev/null 2>&1; }
+end() { docker exec cathouse sh -c ': >"$1.end"; ! p=$(cat "$1") || { kill -HUP "$p"; rm -f "$1" "$1.end"; }' sh "$job" >/dev/null 2>&1; }
 trap 'end; exit 129' HUP; trap 'end; exit 130' INT; trap 'end; exit 143' TERM
 if [ "$opts" = -it ]; then inside -it -- "$@"; else
   inside $opts -- "$@" <&0 & wait $!   # in the background, or the shell would only react once it's over
