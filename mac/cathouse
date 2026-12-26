@@ -12,6 +12,8 @@ case ${1:-} in
   run|entertain|shell|visit|exec) [ -t 0 ] && [ -t 1 ] && opts=-it || opts=-i ;;
   *) opts=; exec </dev/null ;;   # these read nothing, and mustn't eat the input of a loop they're in
 esac
+# An agent whose output is saved or piped would wait for this terminal to end. The Linux side can't see that it is one.
+[ ! -t 0 ] || [ -t 1 ] || case "${1:-} ${3:-}" in run\ claude|run\ codex|run\ pi|run\ opencode|entertain\ claude|entertain\ codex|entertain\ pi|entertain\ opencode) exec </dev/null ;; esac
 
 inside() { # docker-options... -- arguments; waits if the Linux side is still starting
   set -- "$@"; o=; while [ "$1" != -- ]; do o="$o $1"; shift; done; shift

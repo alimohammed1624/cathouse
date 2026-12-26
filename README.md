@@ -172,15 +172,16 @@ second gets the next free one. `cathouse lineup` shows each session's addresses.
 | Packages, databases and files outside the project | Kept | **Gone** |
 
 Containers stop after 30 idle minutes and start again when you next use them. An open terminal, a
-running command, a preview in use or an `overnight` keeps one going.
+running command, a preview in use or an `overnight` keeps one going. Something left in the background, such as
+`nohup` or `tmux`, doesn't, so use `overnight` for that.
 
 ## House rules
 
 - **Limited capacity.** Each container gets up to 2 CPUs, 2 GB of memory and 10 GB of disk. When the
   house is full, the longest-idle one is stopped to make room. Change this with
   `cathouse frontdesk`.
-- **Push from outside.** Agents commit with your Git name and email, but your GitHub login isn't passed into
-  containers.
+- **Push from outside.** Agents commit with your Git name and email, but your GitHub login and signing keys aren't
+  passed into containers. Their commits are unsigned, and fail if the repository's own settings require signing.
 - **Thin walls.** This keeps agents out of each other's way, but it is **not a security boundary**.
   Every container can read your model key, the project's Git data and the shared agent history. Use a
   key you can revoke.

@@ -499,6 +499,9 @@ def commands(name):
         with contextlib.suppress(OSError):
             args = (process / "cmdline").read_bytes().split(b"\0")
             if len(args) > 3 and args[0].rpartition(b"/")[2] == b"incus" and args[1:3] == [b"exec", name.encode()] and process.stat().st_uid == UID:
+                if b"-t" in args[3:5] and os.readlink(process / "fd/0").endswith(" (deleted)"):
+                    os.kill(int(process.name), signal.SIGKILL)   # its window was closed, which Incus doesn't notice while nothing is printed
+                    continue
                 found.append(args)
     return found
 
@@ -714,6 +717,11 @@ PASSED_ON = re.compile(r"CODEX_HOME|CODEX_INTERNAL_ORIGINATOR_OVERRIDE|CATHOUSE_
                        r"|ANTHROPIC_.*|CLAUDE_.*|CLAUDECODE|T3CODE_(THREAD_ID|PROJECT_ROOT|WORKTREE_PATH)|(MCP|DISABLE|ENABLE|MAX)_.*|LANG|TERM|COLORTERM")
 
 
+# Where installers put things. On your computer, an agent finds them because the shell it's started from does. After /usr/local/bin, where cathouse's own are.
+TOOLS = [HOME + "/" + place for place in (".local/bin", ".cargo/bin", ".bun/bin", ".deno/bin", "go/bin", ".nvm/current/bin", ".local/share/pnpm", ".local/share/pnpm/bin", ".npm-global/bin")]
+PATH = ":".join(["/usr/local/sbin", "/usr/local/bin", *TOOLS, "/usr/local/go/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"])
+
+
 def approve(key):
     """Claude Code asks before using an API key, and recommends not to. Saving it here was the answer."""
     path = Path(T3_HOME, "claude/.claude.json")
@@ -746,9 +754,14 @@ def run_in(thread, path, *command):
         file.writelines(f"export {key}={shlex.quote(value)}\n" for key, value in env.items() if PASSED_ON.fullmatch(key))
     # A terminal only when both ends are one, as it changes output that's saved or piped.
     terminal = "-t" if os.isatty(0) and os.isatty(1) else "-T"
+    if agent in ("claude", "codex", "pi", "opencode") and os.isatty(0) and not os.isatty(1):   # it would wait for that terminal to end
+        os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
     os.execvp("incus", ["incus", "exec", room.name, terminal, "--env", "HOME=" + HOME, "--env", "USER=" + Path(HOME).name, "--env", "SHELL=/bin/bash",
+                        "--env", "PATH=" + PATH, "--env", "NVM_SYMLINK_CURRENT=true",
                         "--", "setpriv", "--reuid", str(UID), "--regid", str(GID), "--init-groups", "/bin/bash", "-c",
-                        '. "$1"; rm -f "$1"; cd "$2" || exit 1; shift 2; exec "$@"', "cathouse", "/var/lib/cathouse/" + os.path.basename(file.name), folder(path), *command])
+                        # A terminal or language the container doesn't know would break programs, so those get the nearest it does.
+                        '. "$1"; rm -f "$1"; [ ! -t 1 ] || infocmp >/dev/null 2>&1 || export TERM=xterm-256color; [ -z "$(locale 2>&1 >/dev/null)" ] || export LANG=C.UTF-8; '
+                        'cd "$2" || exit 1; shift 2; exec "$@"', "cathouse", "/var/lib/cathouse/" + os.path.basename(file.name), folder(path), *command])
 
 
 def forget(room):

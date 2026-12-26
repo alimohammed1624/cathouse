@@ -69,6 +69,20 @@ mkdir "$W/plain"; p=$($C name "folder:$W/plain")
 check "runs on a plain folder, outside T3 Code" "$($C run "$W/plain" sh -c 'touch made; uname -n' </dev/null) $(ls "$W/plain")" "$p made"
 check "runs Claude from the terminal" "$($C run "$W/plain" claude -p 'RUN: echo "at-$(uname -n)"' --dangerously-skip-permissions </dev/null 2>&1)" "at-$p"
 [ ! -x "$HOME/.local/share/cathouse/bin/codex-real" ] || check "runs Codex from the terminal" "$($C run "$W/plain" codex exec --skip-git-repo-check -s danger-full-access 'RUN: echo "at-$(uname -n)"' </dev/null 2>&1)" "at-$p"
+$C run "$W/plain" sh -c 'mkdir -p ~/.local/bin; printf "#!/bin/sh\necho found-it" >~/.local/bin/newtool; chmod +x ~/.local/bin/newtool; echo kept >/tmp/kept' </dev/null
+check "finds what an agent installed" "$($C run "$W/plain" claude -p 'RUN: newtool' --dangerously-skip-permissions </dev/null 2>&1)" "found-it"
+$C stop "$W/plain"; check "/tmp survives a stop" "$($C run "$W/plain" cat /tmp/kept </dev/null 2>&1)" "kept"
+check "Git LFS stores a pointer" "$($C run "$W/plain" sh -c 'git init -q /tmp/lfs; cd /tmp/lfs; echo "*.bin filter=lfs" >.gitattributes; echo big >a.bin; git add .; git show :a.bin' </dev/null 2>&1)" "git-lfs.github.com/spec"
+term() { python3 -I -c 'import os, pty, sys, time
+pid, end = pty.fork()
+if not pid: os.execvp("sh", ["sh", "-c", sys.argv[2]])
+time.sleep(float(sys.argv[1])); os.close(end)' "$@"; }   # seconds before its window is closed, command
+term 15 "'$C' run '$W/plain' claude -p 'RUN: echo piped' --dangerously-skip-permissions | cat >'$W/piped'"
+check "output can be piped from a terminal" "$(cat "$W/piped")" "piped"
+TERM=nosuch LANG=xx_YY.UTF-8 term 5 "'$C' run '$W/plain' sh -c 'echo \$TERM \$LANG >known'"
+check "an unknown terminal and language are replaced" "$(cat "$W/plain/known")" "xterm-256color C.UTF-8"
+term 5 "'$C' visit '$W/plain'"; "$C" clean >/dev/null
+check "a closed window doesn't keep a session going" "[$(pgrep -fc "^incus exec $p -t")]" "[0]"
 $C run "$W/plain" sleep 15 </dev/null & sleep 2; CATHOUSE_IDLE=0 "$C" clean >/dev/null
 check "keeps running while a command is going" "$(incus list "^$p\$" -c s -f csv </dev/null)" "RUNNING"
 wait $!; sleep 1; CATHOUSE_IDLE=0 "$C" clean >/dev/null

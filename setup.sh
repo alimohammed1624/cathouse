@@ -191,6 +191,26 @@ if [ -n "$CODEX" ]; then
   ln -sfn "$CODEX" "$APP/bin/codex-real"
 fi
 
+# What the base container got later, so that an upgrade brings it too. Its snapshots are replaced, and sessions are copies, so only new ones change.
+if [ "$(incus config get cathouse-base user.cathouse.tools </dev/null)" != 1 ]; then
+  echo "  - adding Git LFS, Docker Compose and more terminals"
+  incus stop -f cathouse-base </dev/null >/dev/null 2>&1 || true
+  incus start cathouse-base </dev/null
+  trap 'incus stop -f cathouse-base </dev/null' ERR
+  for _ in $(seq 1 60); do incus exec cathouse-base -- getent hosts archive.ubuntu.com </dev/null >/dev/null 2>&1 && break; sleep 1; done
+  # /tmp would be in memory, which counts towards the limit and is gone after every stop.
+  incus exec cathouse-base --env DEBIAN_FRONTEND=noninteractive -- bash -ec '
+    apt-get -o Acquire::Retries=5 update -qq
+    apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends git-lfs docker-compose-v2 docker-buildx python3-venv ncurses-term kitty-terminfo >/dev/null
+    infocmp -x ghostty | sed "s/^ghostty|/xterm-&/" | tic -x -   # the name Ghostty uses
+    git lfs install --system --skip-repo >/dev/null
+    systemctl -q mask tmp.mount; apt-get clean' </dev/null
+  incus stop cathouse-base </dev/null
+  trap - ERR
+  for s in $(incus snapshot list cathouse-base -c n -f csv </dev/null); do incus snapshot create --reuse cathouse-base "$s" </dev/null; done
+  incus config set cathouse-base user.cathouse.tools=1 </dev/null
+fi
+
 for place in HOME APP T3 T3_HOME; do declare "u$place=${!place//%/%%}"; done   # as systemd wants them
 if [ -n "$T3" ]; then
 S=$T3_HOME/userdata/settings.json; [ -f "$S" ] || echo '{}' >"$S"
