@@ -381,7 +381,7 @@ FAILURES = [
     ("storage for containers is full", "The storage for containers is full. Remove sessions you don’t need."),
     ("too long", "The path to its project folder is too long for a container. Move the project somewhere shorter."),
     ("file watchers", "Too many containers are running for this computer’s Linux limits. Stop one, or run the installer again."),
-    ("another agent is still running", "Another agent is still running in it. Wait for that to finish."),
+    ("another agent or a terminal is still open", "Another agent is still running in it. Wait for that to finish."),
 ]
 
 

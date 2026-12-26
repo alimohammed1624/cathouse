@@ -87,7 +87,7 @@ done
 kill $gw
 if [ -x "$HOME/.local/share/cathouse/bin/pi-real" ]; then
   $C run "$W/plain" claude --version </dev/null >/dev/null; $C run "$W/plain" sleep 8 </dev/null & sleep 3
-  check "won't swap agents under a running one" "$($C run "$W/plain" pi --version </dev/null 2>&1)" "another agent is still running"; wait $!
+  check "won't swap agents under a running one" "$($C run "$W/plain" pi --version </dev/null 2>&1)" "another agent or a terminal is still open"; wait $!
 fi
 mkdir "$W/doomed"; $C run "$W/doomed" true </dev/null; rmdir "$W/doomed"
 check "a deleted folder's session can be removed" "$($C checkout "$W/doomed" 2>&1; $C lineup | grep -c doomed)" "0"
