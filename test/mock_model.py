@@ -1,5 +1,5 @@
 """Stand-in for Anthropic Messages and OpenAI Responses. 'RUN: cmd' makes the agent run cmd; other text reports what history it was sent."""
-import json, re, sys, uuid
+import json, re, socket, sys, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 def text(c): return c if isinstance(c, str) else "\n".join(b.get("text", "") for b in c if b.get("type") == "text")
 class H(BaseHTTPRequestHandler):
@@ -29,9 +29,14 @@ class H(BaseHTTPRequestHandler):
                 if shell: args["shell"] = shell[1]
                 if "TTY:" in content: args.update(tty=True, yield_time_ms=200)
             item = dict(type="function_call", name=name, call_id="call_"+ident, id="fc_"+ident, arguments=json.dumps(args))
+            offered = json.dumps(req.get("tools", []) + [x for x in items if "tools" in x])
+            if not tool and re.search(r'"name": "exec"', offered):   # most models get one tool, which runs JavaScript in Codex's helper
+                item = dict(type="custom_tool_call", name="exec", call_id="call_"+ident, id="ctc_"+ident, input=
+                            f"const r = await tools.{name}({json.dumps(args)}); text(r.output); if (r.session_id) text('session ID ' + r.session_id);")
         else:
-            if last["type"] == "function_call_output":
-                result = "RESULT: " + str(last["output"])
+            if last["type"].endswith("_call_output"):
+                out = last["output"]
+                result = "RESULT: " + (out if isinstance(out, str) else "\n".join(b.get("text", "") for b in out))
             else:
                 users = [m for m in items if m.get("role") == "user"]
                 result = "SEEN: " + ",".join(dict.fromkeys(re.findall(r"CODEWORD-\w+", json.dumps(users))))
@@ -68,4 +73,5 @@ class H(BaseHTTPRequestHandler):
         else: start, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": block["text"]}
         ev = [{"type": "message_start", "message": {**msg, "content": [], "stop_reason": None}}, {"type": "content_block_start", "index": 0, "content_block": start}, {"type": "content_block_delta", "index": 0, "delta": delta}, {"type": "content_block_stop", "index": 0}, {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": 5}}, {"type": "message_stop"}]
         self.out("".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in ev).encode(), "text/event-stream")
-ThreadingHTTPServer((sys.argv[1], int(sys.argv[2])), H).serve_forever()
+class Server(ThreadingHTTPServer): address_family = socket.AF_INET6 if ":" in sys.argv[1] else socket.AF_INET
+Server((sys.argv[1], int(sys.argv[2])), H).serve_forever()

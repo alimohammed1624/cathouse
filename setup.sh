@@ -16,10 +16,29 @@ UNITS=$HOME/.config/systemd/user
 [ "$(id -u)" != 0 ] || { echo "Run this as your normal user, not root." >&2; exit 1; }
 T3=${CATHOUSE_T3:-$HOME/.local/bin/t3}   # set CATHOUSE_T3 to run a different version from your usual one
 [ -x "$T3" ] || T3=
+# Agents run inside Ubuntu containers, so they can't need libraries that only this computer has.
+portable() { ! ldd "$1" 2>/dev/null | grep -vE '(linux-vdso|ld-linux.*|/lib(c|m|dl|rt|pthread|atomic|gcc_s|stdc\+\+))\.so|statically linked' >/dev/null; }
+# Codex's complete download. Models run commands through a helper that some other ways of installing it leave out.
+fetch_codex() { # version, or "latest"
+  local v=$1 a get; a=codex-package-$(uname -m)-unknown-linux-musl.tar.gz; get=$HOME/.cache/cathouse; mkdir -p "$get"
+  [ "$v" != latest ] || { v=$(curl -fsSLI --retry 6 --retry-all-errors -o /dev/null -w '%{url_effective}' https://github.com/openai/codex/releases/latest); v=${v##*/rust-v}; }
+  CODEX=$APP/codex/bin/codex
+  [ "$("$CODEX" --version 2>/dev/null </dev/null)" != "codex-cli $v" ] || return 0
+  echo "cathouse: Downloading Codex $v, about 190 MB..."
+  for _ in 1 2 3 4 5 6; do
+    if curl -fsSL -C - --connect-timeout 20 --speed-limit 2000 --speed-time 20 "https://github.com/openai/codex/releases/download/rust-v$v/$a" -o "$get/$v-$a"; then
+      rm -rf "$APP/codex.new"; mkdir -p "$APP/codex.new"
+      tar -xzf "$get/$v-$a" -C "$APP/codex.new" && rm -rf "$APP/codex" && mv "$APP/codex.new" "$APP/codex" && rm -f "$get/$v-$a" && return
+      rm -f "$get/$v-$a"
+    fi
+    sleep 3
+  done
+  echo "Couldn't download Codex. Check your connection and run this again. It continues where it stopped." >&2; exit 1
+}
 CLAUDE=$(command -v claude || true)
 PI=$(command -v pi || true)
 OPENCODE=$(command -v opencode || true)
-[ -n "$CLAUDE$PI$OPENCODE" ] || command -v codex >/dev/null || { echo "Install an agent first." >&2; exit 1; }
+[ -n "$CLAUDE$PI$OPENCODE${CATHOUSE_CODEX:-}" ] || command -v codex >/dev/null || { echo "Install an agent first." >&2; exit 1; }
 for c in incus git jq sqlite3 python3; do command -v "$c" >/dev/null || { echo "Missing: $c" >&2; exit 1; }; done
 incus list </dev/null >/dev/null 2>&1 || { echo "Can't talk to Incus. Is it initialised, and are you in the incus-admin group?" >&2; exit 1; }
 
@@ -48,6 +67,7 @@ if [ -n "$PI" ]; then
     package=${entry%/dist/*}
   fi
   [ -f "$package/package.json" ] || [ -x "$package/.bin/pi" ] || { echo "Install Pi with pi.dev or npm." >&2; exit 1; }
+  portable "$(readlink -f "$(command -v node)")" || { echo "This computer's Node can't run inside the containers. Use install.sh, which gets one that can." >&2; exit 1; }
   ln -s "$package" "$APP/bin/pi-package"
   ln -s "$(readlink -f "$(command -v node)")" "$APP/bin/pi-node"
   ln -s "$entry" "$APP/bin/pi-real"
@@ -80,7 +100,13 @@ if [ -n "$CODEX" ]; then
       if [ -x "$native" ]; then CODEX=$(readlink -f "$native"); break; fi
     done
   fi
-  [ -n "$CODEX" ] && [ -x "$CODEX" ] || { echo "Cannot find the native Codex executable." >&2; exit 1; }
+fi
+if [ -n "${CATHOUSE_CODEX:-}" ]; then
+  fetch_codex "$CATHOUSE_CODEX"; ln -sfn "$CODEX" "$HOME/.local/bin/codex"
+elif command -v codex >/dev/null && { [ ! -x "$CODEX" ] || ! portable "$CODEX" || [ ! -x "$(dirname "$CODEX")/codex-code-mode-host" ]; }; then
+  v=$(codex --version </dev/null 2>/dev/null) || v=latest; fetch_codex "${v#codex-cli }"
+fi
+if [ -n "$CODEX" ]; then
   mkdir -p "$T3_HOME/codex"
 else
   rm -f "$APP/bin/codex-real"

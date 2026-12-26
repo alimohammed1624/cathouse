@@ -29,7 +29,7 @@ save() { [ -z "$2" ] || printf '%s=%s\n' "$1" "$2" >>"$env"; }
 gateway() { # may already have one, from the question before
   [ -z "${url:-}" ] && ask "Address, such as http://localhost:8317: " || ask "Address (Enter for $url as well): "
   [ -n "$REPLY" ] || return 0
-  url=${REPLY%/}; url=${url%/v1}; secret "Key: "; key=$REPLY
+  url=${REPLY%/}; url=${url%/v1}; secret "Key (Enter if it needs none): "; key=${REPLY:-none}
 }
 
 # The agent's own command signs in, in a container that's removed afterwards. It gets an empty folder, as that gets shared.
@@ -212,6 +212,7 @@ needs_repair() {
 linux_agents() {
   mkdir -p "$HOME/.local/bin"
   for agent in $CATHOUSE_AGENTS; do
+    if [ "$agent" = codex ]; then CATHOUSE_CODEX=latest; export CATHOUSE_CODEX; continue; fi   # setup.sh gets that one
     have "$agent" || say "Installing $agent for Linux..."
     tries=0
     until have "$agent"; do
@@ -228,9 +229,6 @@ linux_agent() {
     pi) pi_node && npm install -g --prefix "$HOME/.local" --ignore-scripts @earendil-works/pi-coding-agent ;;
     opencode) curl -fsSL https://opencode.ai/install | bash -s -- --no-modify-path ;;
     t3) curl -fsSL https://t3.codes/install.sh | sh ;;
-    codex) a=codex-$(uname -m)-unknown-linux-musl; get=$HOME/.cache/cathouse; mkdir -p "$get"
-      fetch "https://github.com/openai/codex/releases/latest/download/$a.tar.gz" "$get/codex.tar.gz" &&
-        tar -xzf "$get/codex.tar.gz" -C "$get" && mv "$get/$a" "$HOME/.local/bin/codex"; rm -f "$get/codex.tar.gz" ;;
   esac >/dev/null 2>&1
 }
 
@@ -242,7 +240,7 @@ main() {
   PATH="$HOME/.local/bin:$PATH:$HOME/.opencode/bin:$HOME/.pi/agent/bin"; export PATH
   [ -z "${CATHOUSE_ON_MAC:-}" ] || linux_agents
   t3=${CATHOUSE_T3:-$HOME/.local/bin/t3}
-  have claude || have codex || have pi || have opencode || die "install Claude Code, Codex, Pi or OpenCode first."
+  have claude || have codex || have pi || have opencode || [ -n "${CATHOUSE_CODEX:-}" ] || die "install Claude Code, Codex, Pi or OpenCode first."
   if [ -x "$t3" ]; then
     version=$("$t3" --version </dev/null | sed 's/[^0-9.]//g; s/^3//')
     [ "$(printf '%s\n' "$MIN_T3" "$version" | sort -V | head -n 1)" = "$MIN_T3" ] || die "T3 Code $version is too old; cathouse needs $MIN_T3 or newer. Run:  t3 update"

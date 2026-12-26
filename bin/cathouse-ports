@@ -22,7 +22,7 @@ def containers():
     r = incus("query", "/1.0/instances?recursion=2")
     if r.returncode: raise RuntimeError(r.stderr.strip())
     return {i["name"]: (i["config"].get("user.cathouse.thread", ""), i["state"]["pid"], i["devices"],
-                        {int(p) for p in i["config"].get("user.cathouse.gateways", "").split()})
+                        {int(p.split("=")[0]) for p in i["config"].get("user.cathouse.gateways", "").split()})
             for i in json.loads(r.stdout) if NAME.fullmatch(i["name"]) and i["status"] == "Running"}
 
 def listeners(pid):

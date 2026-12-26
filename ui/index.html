@@ -644,10 +644,10 @@ function showFields(form,info,keep=false) {
   else help=(info.token?'You’re using a setup token. '+(info.login?'You also have a saved sign-in. Switching to it, or signing in again,':'Signing in')+' removes the token.':info.login?`You’re signed in with ${who}.`:`Sign in with your ${who} account. ${codex?'Codex':'Claude Code'} does this itself, so cathouse never sees your password.`)+
     (using?'':` ${info.login?'Using it':'Signing in'} removes the saved ${info.method==='api'?'API key':'gateway'}.`)
   const placeholder=info.set&&using?'Enter a replacement':'Required'
-  const key=(name,required)=>`<label>${name}<input type="password" name="key" autocomplete="new-password" ${required?'required':''} maxlength="4096" placeholder="${required?placeholder:'Paste a token'}"></label>`
+  const key=(name,required,hint='Paste a token')=>`<label>${name}<input type="password" name="key" autocomplete="new-password" ${required?'required':''} maxlength="4096" placeholder="${required?placeholder:hint}"></label>`
   form.querySelector('.fields').innerHTML=`<p class="help">${help}</p>`+
     (gateway?`<label>Gateway address<input type="url" name="url" required maxlength="1024" placeholder="http://localhost:4000" value="${using&&info.address||''}"></label>`:'')+
-    (!plan?key(gateway?'Gateway key':'API key',true):codex?'':`<details><summary>Use a setup token instead</summary><p class="help">For long-running setups. In a terminal, run <code>claude setup-token</code>, then paste the result.</p>${key('Setup token')}</details>`)
+    (gateway?key('Gateway key',false,using&&info.set?'Leave empty to keep it for this address':'Leave empty if it needs none'):!plan?key('API key',true):codex?'':`<details><summary>Use a setup token instead</summary><p class="help">For long-running setups. In a terminal, run <code>claude setup-token</code>, then paste the result.</p>${key('Setup token')}</details>`)
   button.hidden=!plan
   button.textContent=(info.login?'Sign in again with ':'Sign in with ')+who
   button.classList.toggle('solid',!info.login)

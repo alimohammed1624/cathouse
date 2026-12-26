@@ -62,7 +62,7 @@ curl -fsSL https://raw.githubusercontent.com/alimohammed1624/cathouse/main/insta
 
 The installer lists what it will change and asks first. Then it asks how your agents reach their
 models: a Claude or ChatGPT plan, an API key, or your own router or proxy, such as
-[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI). One at `localhost` works too. It takes a few
+[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI). One at `localhost` works too, with or without a key. It takes a few
 minutes. Run it again to upgrade.
 
 Pi and OpenCode use the same API key or proxy. They can't use a Claude or ChatGPT plan you signed in to for

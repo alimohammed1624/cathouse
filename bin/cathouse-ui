@@ -112,9 +112,9 @@ def model_status(env):
     return {
         "others": [name for key, name in OTHERS.items() if CLI.with_name(key + "-real").exists()],
         "claude": {"method": claude, "address": public(address), "rev": revision(env, CLAUDE), "login": LOGINS["claude"]["saved"].is_file(), "token": claude == "plan" and bool(token),
-                   "set": bool(address and auth if claude == "gateway" else api or token or LOGINS["claude"]["saved"].is_file())},
+                   "set": bool(address if claude == "gateway" else api or token or LOGINS["claude"]["saved"].is_file())},
         "codex": {"method": codex, "address": public(url), "rev": revision(env, CODEX), "login": LOGINS["codex"]["saved"].is_file(),
-                  "set": LOGINS["codex"]["saved"].is_file() if codex == "plan" else bool(url and key)},
+                  "set": LOGINS["codex"]["saved"].is_file() if codex == "plan" else bool(url and (key or codex == "gateway"))},
     }
 
 
@@ -129,6 +129,11 @@ def save_model(data):
         return
     if method == "plan" and not claude:
         raise Problem("Sign in with ChatGPT first.")
+    if method == "gateway" and not key:   # keep the key for the same address, and never send it to another
+        env = settings()
+        address, saved = (env.get(CLAUDE[2]), env.get(CLAUDE[3])) if claude else (env.get(CODEX[0]), env.get(CODEX[1]))
+        same = isinstance(data.get("url"), str) and address and data["url"].rstrip("/").removesuffix("/v1") == address.rstrip("/").removesuffix("/v1")
+        key = data["key"] = saved if same and saved else "none"
     if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,4096}", key) or any(c in key for c in "'\"\\"):
         raise Problem("Enter a key or token on one line, without spaces, quotes or backslashes.")
     url = OPENAI

@@ -30,6 +30,9 @@ if [ -r "$ENVFILE" ]; then
     case $kv in \#*|"") ;; CATHOUSE_*=*) k=${kv%%=*}; [ -n "${!k:-}" ] || export "$kv" ;; *=*) export "$kv" ;; esac
   done <"$ENVFILE"
 fi
+# Many gateways on your own computer need no key, but agents insist on sending one.
+[ -z "${ANTHROPIC_BASE_URL:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}" ] || export ANTHROPIC_AUTH_TOKEN=none
+[ -z "${CATHOUSE_CODEX_URL:-}" ] || [ -n "${CATHOUSE_CODEX_KEY:-}" ] || export CATHOUSE_CODEX_KEY=none
 T3_PORT=${CATHOUSE_T3_PORT:-3780}
 T3_HOME=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}
 DB=$T3_HOME/userdata/statev2.sqlite
@@ -148,10 +151,10 @@ mounts_for() { # cwd container -> lines of: device, source, path in container, r
 
 # Attaches folders, and re-attaches any that moved or were replaced. Leaves the rest alone, as agents may be working in them.
 sync_mounts() { # container cwd
-  local n=$1 list devices known dev src path ro id shift moved=() m want=" "
+  local n=$1 list devices known before changed="" dev src path ro id shift moved=() m want=" "
   list=$(mounts_for "$2" "$n") || return 1
   list+=$'\n'"env"$'\t'"$RUN/$n"$'\t'"/var/lib/cathouse"$'\t'"false"
-  devices=$'\n'$(devices_of "$n")$'\n'; known=" $(incus config get "$n" user.cathouse.mounts </dev/null) "; id=
+  devices=$'\n'$(devices_of "$n")$'\n'; known=" $(incus config get "$n" user.cathouse.mounts </dev/null) "; id=; before=$known
   while IFS=$'\t' read -r dev src path ro; do
     id=$(echo "$src $path $ro $(stat -Lc %d:%i "$src")" | sha256sum | cut -c1-12) || return 1
     want+="$dev=$id "
@@ -169,8 +172,11 @@ sync_mounts() { # container cwd
     case $dev in trees|work|git*|claude|attach|cli|codex*|pi*|opencode|opencodecli|opencodereal|env)
       [[ $want == *" $dev="* ]] || q config device remove "$n" "$dev" || return 1 ;; esac
   done
+  [ "$before" = "$want" ] && [ "$known" = "$before" ] || changed=1
+  known=$(incus config get "$n" user.cathouse.lineage </dev/null); id=$(lineage "$(incus config get "$n" user.cathouse.scope </dev/null)")
+  [ "$known" = "$id" ] || q config set "$n" user.cathouse.lineage="$id" || return 1
   stat -c %d:%i "$2" >"$RUN/$n.seen"   # lets clean tell cheaply whether the folder was replaced
-  [ "$known" = "$want" ] || q config set "$n" user.cathouse.mounts="${want:1:-1}" user.cathouse.cwd="$2" ${profile:+user.cathouse.profile="$profile"}
+  [ -z "$changed" ] || q config set "$n" user.cathouse.mounts="${want:1:-1}" user.cathouse.cwd="$2" ${profile:+user.cathouse.profile="$profile"}
 }
 
 # Agents commit as you. This is Git's lowest priority, so a repository's own settings still win.
@@ -185,18 +191,22 @@ identify() { # container cwd
 
 # A gateway at localhost is this computer's, not the container's, so its port is passed through.
 sync_gateways() { # container
-  local n=$1 want="" url port host=127.0.0.1 dev
+  local n=$1 want="" url port dev item listen to
+  answers() { (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null; }
   for url in "${ANTHROPIC_BASE_URL:-}" "${CATHOUSE_CODEX_URL:-}"; do
     [[ $url =~ ^(https?)://(localhost|127\.0\.0\.1|\[::1\])(:([0-9]+))?(/|$) ]] || continue
     port=${BASH_REMATCH[4]}; [ -n "$port" ] || { [ "${BASH_REMATCH[1]}" = https ] && port=443 || port=80; }
-    [[ " $want " == *" $port "* ]] || want+="${want:+ }$port"
+    listen=127.0.0.1; to=127.0.0.1
+    case ${BASH_REMATCH[2]} in "[::1]") listen="[::1]"; to="[::1]" ;; localhost) answers 127.0.0.1 "$port" || ! answers ::1 "$port" || to="[::1]" ;; esac
+    # Inside Docker on a Mac, the computer is host.docker.internal.
+    [ -z "$MAC" ] || to=$(getent ahostsv4 host.docker.internal | awk '{print $1; exit}') || return 1
+    [[ " $want " == *" $port=$listen>"* ]] || want+="${want:+ }$port=$listen>$to"
   done
   [ "$(incus config get "$n" user.cathouse.gateways </dev/null)" != "$want" ] || return 0
   for dev in $(devices_of "$n"); do case $dev in gateway*) q config device remove "$n" "$dev" || return 1 ;; esac; done
-  # Inside Docker on a Mac, the computer is host.docker.internal.
-  [ ! -e /etc/cathouse-mac ] || host=$(getent ahostsv4 host.docker.internal | awk '{print $1; exit}') || return 1
-  for port in $want; do
-    q config device add "$n" "gateway$port" proxy bind=instance listen="tcp:127.0.0.1:$port" connect="tcp:$host:$port" || return 1
+  for item in $want; do
+    port=${item%%=*}; listen=${item#*=}; to=${listen#*>}; listen=${listen%>*}; dev=gateway$port; [ "$listen" = 127.0.0.1 ] || dev+=v6
+    q config device add "$n" "$dev" proxy bind=instance listen="tcp:$listen:$port" connect="tcp:$to:$port" || return 1
   done
   q config set "$n" user.cathouse.gateways="$want"
 }
@@ -231,13 +241,18 @@ chat_state() { # container thread-id -> archived-seconds deleted idle-seconds bu
 }
 
 # Two sessions never have the same files open, such as a project and a worktree inside it. Only T3 Code's chats may, as it does that on purpose.
-alone() { # container
-  local mine chat n path theirs; mine=$(incus config device get "$1" work path </dev/null) && chat=$(incus config get "$1" user.cathouse.chat </dev/null) || return 1
-  while IFS=$'\t' read -r n path theirs; do
-    [ "$n" != "$1" ] && [ "$chat$theirs" != truetrue ] || continue
-    case $path/ in "$mine"/*) ;; *) case $mine/ in "$path"/*) ;; *) continue ;; esac ;; esac
+# A folder can be renamed while it's open, so this compares the folders themselves too, along with everything they're in.
+lineage() { # folder -> it and each folder it's in, as device:inode
+  local p=$1 all=(); while [ -n "$p" ]; do all+=("$p"); p=${p%/*}; done; stat -c %d:%i "${all[@]}" | paste -sd' '
+}
+alone() { # container folder
+  local mine chat n path theirs line; mine=$(lineage "$2") && chat=$(incus config get "$1" user.cathouse.chat </dev/null) || return 1
+  while IFS=$'\t' read -r n path theirs line; do
+    [ "$n" != "$1" ] && [ "$chat$theirs" != true-true ] || continue
+    [[ $path/ == "$2"/* || $2/ == "$path"/* || " $line " == *" ${mine%% *} "* || " $mine " == *" ${line%% *} "* ]] || continue
     die "another session is already open on these files, in ${path/#"$HOME"/\~}. Stop it with  cathouse lightsout $n  or use a Git worktree beside the project, not inside it."; return 1
-  done < <(incus list '^cathouse-[0-9a-f]{12}$' status=running -f json </dev/null | jq -r '.[] | [.name, .devices.work.path // "-", .config["user.cathouse.chat"] // ""] | @tsv')
+  done < <(incus list '^cathouse-[0-9a-f]{12}$' status=running -f json </dev/null |
+    jq -r '.[] | [.name, .devices.work.path // "-", "-" + (.config["user.cathouse.chat"] // ""), .config["user.cathouse.lineage"] // "none"] | @tsv')
 }
 
 make_room() { # stop the longest-idle container if the limit is reached
@@ -306,12 +321,19 @@ start() { # thread-id cwd
       fi
       # A session keeps its folder. Only T3 Code moves a chat to another worktree, or somebody a project to another place.
       scope=$(incus config get "$n" user.cathouse.scope </dev/null) || exit 1; moved=
-      if [ -d "$scope" ] && [[ $cwd/ != "$scope"/* ]]; then
+      line=$(incus config get "$n" user.cathouse.lineage </dev/null)
+      if [ -n "$line" ] && [ -d "$scope" ] && [ "$(stat -c %d:%i "$scope")" != "${line%% *}" ]; then moved=1; fi   # another folder under its old name
+      if [ ! -d "$scope" ]; then moved=1; elif [[ $cwd/ != "$scope"/* ]]; then
         [ "${T3CODE_THREAD_ID:-}" = "$1" ] || { die "the session $1 belongs to ${scope/#"$HOME"/\~}. Leave out the name to use this folder's own:  cathouse warmup <folder>"; exit 1; }
         moved=1
       fi
+      [ "${T3CODE_THREAD_ID:-}" != "$1" ] || [ "$(incus config get "$n" user.cathouse.chat </dev/null)" = true ] || q config set "$n" user.cathouse.chat=true || exit 1
+      if [ -n "$moved" ] && [ "$exists" = RUNNING ]; then
+        [[ $cwd/ == "$scope"/* ]] && [ -d "$scope" ] || scope=$(scope_of "$cwd")
+        exec 8>"$RUN/start.lock"; flock 8; alone "$n" "$scope" || exit 1
+      fi
       sync_mounts "$n" "$cwd" && sync_gateways "$n" || exit 1
-      [ -z "$moved" ] || alone "$n" || { halt "$n"; exit 1; }
+      exec 8>&-
     fi
     if [ -n "${OPENCODE_PASSWORD:-}" ] && [ "${profile:-}" = api ] && ! devices_of "$n" | grep -x ocapi >/dev/null; then
       q config device add "$n" ocapi proxy listen="unix:$RUN/$n.sock" connect=tcp:127.0.0.1:49491 uid="$(id -u)" mode=0600 || exit 1
@@ -319,7 +341,7 @@ start() { # thread-id cwd
     if [ "$(status_of "$n")" != RUNNING ]; then
       exec 8>"$RUN/start.lock"; flock 8
       [ "${T3CODE_THREAD_ID:-}" != "$1" ] || q config set "$n" user.cathouse.chat=true || exit 1
-      alone "$n" && make_room || { [ -z "$made" ] || q delete -f "$n"; exit 1; }
+      alone "$n" "$(incus config get "$n" user.cathouse.scope </dev/null)" && make_room || { [ -z "$made" ] || q delete -f "$n"; exit 1; }
       why=$(q start "$n" 2>&1) || { sleep 3; why=$(q start "$n" 2>&1); } || {
         q stop -f "$n" 2>/dev/null; storage_full || echo "$why" >&2
         failed "this session's container couldn't start. A fresh one may help:  cathouse freshenup $n"; exit 1; }   # Incus may still be starting after a reboot

@@ -6,8 +6,9 @@ export PATH="$HOME/.local/bin:$PATH" CATHOUSE_T3_HOME=${CATHOUSE_T3_HOME:-$HOME/
 export CLAUDE_CONFIG_DIR=$CATHOUSE_T3_HOME/claude
 B=$CATHOUSE_T3_HOME; C=$HOME/.local/share/cathouse/bin/cathouse; W=$(mktemp -d "$HOME/cathouse-e2e.XXXX"); X=${W##*.}; fail=0
 check() { if [ -n "$3" ] && [[ $2 == *"$3"* ]]; then echo "ok    $1"; else echo "FAIL  $1: wanted '$3', got '${2:0:300}'"; fail=1; fi; }
-new() { timeout 60 t3 thread start --base-dir "$B" "$W/repo" "$2" --title "$1" ${3:---worktree main --branch "$1"} --provider claudeAgent --model claude-sonnet-5-6 --wait --json </dev/null 2>/dev/null | head -1; }
-say() { timeout 60 t3 thread send --base-dir "$B" "$1" "$2" --wait --json </dev/null 2>/dev/null | head -1 | jq -r '.reply // .error'; }
+D=${CATHOUSE_TEST_TIMEOUT:-90}   # seconds for each turn; raise it on a slow computer
+new() { timeout $D t3 thread start --base-dir "$B" "$W/repo" "$2" --title "$1" ${3:---worktree main --branch "$1"} --provider claudeAgent --model claude-sonnet-5-6 --wait --json </dev/null 2>/dev/null | head -1; }
+say() { timeout $D t3 thread send --base-dir "$B" "$1" "$2" --wait --json </dev/null 2>/dev/null | head -1 | jq -r '.reply // .error'; }
 state() { incus list "^$($C name "$1")\$" -c s -f csv </dev/null; }
 tree() { git -C "$W/repo" worktree list --porcelain | sed -n "s/^worktree //p" | grep -- "-$1-\|/$1-"; }
 cleanup() { for t in "${T1:-}" "${T2:-}" "${T3:-}" "${T4:-}" "e2e-int-$X" "e2e-multi-$X" "e2e-bad-$X"; do [ -z "$t" ] || "$C" rm "$t" >/dev/null 2>&1 & done; wait; }
@@ -76,6 +77,12 @@ cp "$HOME/.config/cathouse/env" "$W/env"; sed -i 's#^ANTHROPIC_BASE_URL=.*#ANTHR
 check "reaches a gateway at localhost" "$(CATHOUSE_ENV=$W/env $C run "$W/plain" claude -p 'RUN: echo "via-localhost"' --dangerously-skip-permissions </dev/null 2>&1)" "via-localhost"
 check "a gateway isn't listed as a dev server" "[$(sleep 4; journalctl --user -u cathouse-ports -o cat --no-pager --since -30s | grep -c 'port 4655')]" "[0]"
 kill $gw
+python3 -I "$(dirname "$0")/mock_model.py" ::1 4656 >/dev/null 2>&1 & gw=$!; sleep 1
+for h in localhost '[::1]'; do
+  [ -e /etc/cathouse-mac ] || { sed "s#^ANTHROPIC_BASE_URL=.*#ANTHROPIC_BASE_URL=http://$h:4656#; /^ANTHROPIC_AUTH_TOKEN/d" "$HOME/.config/cathouse/env" >"$W/env"
+  check "and one that's only on IPv6 and needs no key, as $h" "$(CATHOUSE_ENV=$W/env $C run "$W/plain" claude -p 'RUN: echo "via-v6"' --dangerously-skip-permissions </dev/null 2>&1)" "via-v6"; }
+done
+kill $gw
 if [ -x "$HOME/.local/share/cathouse/bin/pi-real" ]; then
   $C run "$W/plain" claude --version </dev/null >/dev/null; $C run "$W/plain" sleep 8 </dev/null & sleep 3
   check "won't swap agents under a running one" "$($C run "$W/plain" pi --version </dev/null 2>&1)" "another agent is still running"; wait $!
@@ -143,6 +150,12 @@ check "a private folder that's a repository isn't shared from inside" "$(HOME=$W
 check "warmup starts a Git project's first session" "$($C warmup "$W/one" 2>&1; $C lineup | grep -c "/one$")" "$($C name "folder:$W/one")
 1"
 "$C" rm "$W/one"
+mkdir "$W/former"; $C run "$W/former" sleep 25 </dev/null & sleep 4; mv "$W/former" "$W/current"
+check "a renamed folder can't be opened twice" "$($C run "$W/current" true </dev/null 2>&1)" "another session is already open on these files"
+"$C" rm "$W/former" 2>/dev/null; wait $! 2>/dev/null; "$C" rm "$W/current" 2>/dev/null
+mkdir "$W/u1" "$W/u2"; "$C" warmup "u1$X" "$W/u1" >/dev/null; "$C" warmup "u2$X" "$W/u2" >/dev/null; mv "$W/u1" "$W/u1-away"
+check "nor by a session whose own folder went away" "$($C warmup "u1$X" "$W/u2" 2>&1)" "another session is already open on these files"
+"$C" rm "u1$X"; "$C" rm "u2$X"
 mkdir "$W/alpha" "$W/bravo"; "$C" warmup "red$X" "$W/alpha" >/dev/null; "$C" warmup "blue$X" "$W/bravo" >/dev/null
 check "a named session keeps its folder" "$($C warmup "red$X" "$W/bravo" 2>&1; incus config device get "$($C name "red$X")" work path </dev/null)" "belongs to ~${W#"$HOME"}/alpha. Leave out the name to use this folder's own:  cathouse warmup <folder>
 $W/alpha"
@@ -229,7 +242,7 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.ThreadingHTTPServer(("127.0.0.1", 4322), H).serve_forever()
 E
 S=$(date '+%F %T'); $C run "$W/stream" sh -c 'setsid python3 s.py >/dev/null 2>&1 & sleep 1' </dev/null
-for _ in {1..20}; do u=$(journalctl --user -u cathouse-ports -o cat --no-pager --since "$S" | sed -n "s/.*port 4322 is at //p" | tail -1); [ -n "$u" ] && break; sleep .5; done
+for _ in {1..60}; do u=$(journalctl --user -u cathouse-ports -o cat --no-pager --since "$S" | sed -n "s/.*port 4322 is at //p" | tail -1); [ -n "$u" ] && break; sleep .5; done
 check "lineup shows where a dev server is" "$($C lineup | grep /stream)" "${u#http://}"
 curl -sN -m 14 --retry 5 --retry-delay 1 --retry-connrefused "$u" >/dev/null & sleep 9; CATHOUSE_IDLE=6 "$C" clean >/dev/null
 check "a preview that's still streaming isn't idle" "$($C lineup | grep /stream)" "running"
@@ -240,7 +253,7 @@ python3 -c 'import http.server,socket
 class S(http.server.HTTPServer): address_family = socket.AF_INET6
 S(("::1", 4331), http.server.BaseHTTPRequestHandler).serve_forever()' >/dev/null 2>&1 & own=$!; mkdir "$W/both"; echo from-the-session >"$W/both/index.html"
 $C run "$W/both" sh -c 'setsid python3 -m http.server 4331 >/dev/null 2>&1 & sleep 1' </dev/null
-for _ in {1..20}; do u=$($C lineup | grep /both | grep -o 'localhost:[0-9]*'); [ -n "$u" ] && break; sleep .5; done; sleep 1
+for _ in {1..60}; do u=$($C lineup | grep /both | grep -o 'localhost:[0-9]*'); [ -n "$u" ] && break; sleep .5; done; sleep 1
 check "a dev server never gets an address that's yours" "$([ "$u" != localhost:4331 ] && echo another) $(curl -s -m 3 "$u")" "another from-the-session"
 kill $own; "$C" rm "$W/both"
 printf 'ANTHROPIC_MODEL=last-line' | cat "$HOME/.config/cathouse/env" - >"$W/noeol"
@@ -265,6 +278,8 @@ if [ -x "${C%/*}/opencode-real" ]; then
   mkdir -p "$B/opencode/state/$p/opencode"; echo '{"recent":[{"providerID":"cathouse-anthropic","modelID":"claude-sonnet-5-6"}]}' >"$B/opencode/state/$p/opencode/model.json"
   check "not even with one of its models remembered" "$(CATHOUSE_ENV=$W/deaf CATHOUSE_CODEX_URL=http://127.0.0.1:9/v1 $C run "$W/plain" opencode run hello </dev/null 2>&1)" "your gateway gave no models"
   grep -vE '^(ANTHROPIC|CATHOUSE_CODEX)_' "$HOME/.config/cathouse/env" >"$W/direct"; echo CATHOUSE_CODEX_KEY=sk-not-real >>"$W/direct"
+  sed '/^ANTHROPIC_AUTH_TOKEN/d; /^CATHOUSE_CODEX/d' "$HOME/.config/cathouse/env" >"$W/keyless"; rm -rf "$B/opencode/state"
+  check "OpenCode uses a gateway that needs no key" "$(env -u CATHOUSE_CODEX_URL -u CATHOUSE_CODEX_KEY CATHOUSE_ENV="$W/keyless" "$C" run "$W/plain" opencode run --auto 'RUN: echo keyless-works' </dev/null 2>&1)" "keyless-works"
   direct() { env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN CATHOUSE_ENV="$W/direct" CATHOUSE_CODEX_URL=https://api.openai.com/v1 CATHOUSE_CODEX_KEY=sk-not-real "$C" run "$W/plain" "$@" </dev/null 2>&1; }
   check "OpenCode works with an OpenAI key of your own" "$(direct opencode run --help)" "opencode run"
   check "serves T3 Code with one" "$(direct sh -c 'sleep 9 | OPENCODE_PASSWORD=x timeout 8 opencode serve --stdio --hostname=127.0.0.1 --port=49777')" "49777"

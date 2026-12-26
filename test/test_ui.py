@@ -194,6 +194,17 @@ esac
             room = self.status()["sessions"][0]
             self.assertEqual((room["project"], room["where"], room["path"]), expected)
 
+    def test_gateway_without_key(self):
+        save = lambda **data: self.send(action="model", provider="claude", method="gateway", **data)
+        saved = lambda: [line for line in self.env.read_text().splitlines() if line.startswith("ANTHROPIC_AUTH_TOKEN=")]
+        save(url="http://localhost:1234", key="")
+        self.assertEqual(saved(), ["ANTHROPIC_AUTH_TOKEN=none"])
+        save(url="http://localhost:1234", key=NEW)
+        save(url="http://localhost:1234/v1/", key="")   # the same address keeps its key
+        self.assertEqual(saved(), ["ANTHROPIC_AUTH_TOKEN=" + NEW])
+        save(url="http://elsewhere.test", key="")       # and another one never gets it
+        self.assertEqual(saved(), ["ANTHROPIC_AUTH_TOKEN=none"])
+
     def test_custom_limits(self):
         self.env.write_text(self.env.read_text() + "\nCATHOUSE_MEM=1536MiB\n")
         now = self.status()

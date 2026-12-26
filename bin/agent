@@ -22,6 +22,10 @@ for key in ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
 if token := env.pop("ANTHROPIC_AUTH_TOKEN", None):
     env["CATHOUSE_ANTHROPIC_KEY"] = token
 gateway = env.pop("ANTHROPIC_BASE_URL", "")
+if gateway and not token and not env.get("ANTHROPIC_API_KEY"):
+    env["CATHOUSE_ANTHROPIC_KEY"] = "none"   # some gateways need no key, but the agents want one
+if env.get("CATHOUSE_CODEX_URL") and not env.get("CATHOUSE_CODEX_KEY"):
+    env["CATHOUSE_CODEX_KEY"] = "none"
 
 
 configured = []
