@@ -513,7 +513,7 @@ function action(data,message,done,form) {
 }
 $('#refresh').onclick=()=>task('Refreshing…',reload)
 $('#clean').onclick=()=>confirmAction('Run cleanup?',
-  'Idle sessions will stop.'+(state.t3?' Containers for deleted or archived T3 Code chats may be removed, including their packages, databases and files outside the project. Project files and shared agent history stay.':' Nothing is deleted.'),
+  'Idle sessions will stop.'+(state.t3data?' Containers for deleted or archived T3 Code chats may be removed, including their packages, databases and files outside the project. Project files and shared agent history stay.':' Nothing is deleted.'),
   'Run cleanup',()=>action({action:'housekeeping'},r=>`Cleanup complete. Sessions stopped or removed: ${r.count}.`))
 
 const text = s => {const el=document.createElement('i'); el.textContent=s; return el.innerHTML}

@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import uuid
 
@@ -123,8 +124,11 @@ class Server:
 
 async def launch(room=None, cwd=None):
     cmd = [REAL] if not room else [HERE / "cathouse", "exec", room, cwd, "/usr/local/bin/codex"]
+    args = ARGS
+    if not room and os.path.exists("/etc/cathouse-mac"):   # there, the Mac's own localhost has another name
+        args = [re.sub(r'(base_url="https?://)(localhost|127\.0\.0\.1|\[::1\])(?=[:/"])', r"\1host.docker.internal", arg) for arg in ARGS]
     process = await asyncio.create_subprocess_exec(
-        *cmd, *ARGS, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        *cmd, *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE if room else None, limit=128 << 20, env={**os.environ, "T3CODE_THREAD_ID": room or ""})
     server = Server(process, room)
     if room:

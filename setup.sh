@@ -182,18 +182,15 @@ fi
 
 if [ -n "$T3" ]; then
 S=$T3_HOME/userdata/settings.json; [ -f "$S" ] || echo '{}' >"$S"
-jq --arg real "$CLAUDE" --arg b "$APP/bin/claude" '.defaultThreadEnvMode //= "worktree" | .providerInstances.claudeAgent = ((.providerInstances.claudeAgent // {}) * {driver:"claudeAgent", enabled:($real != ""), config:{binaryPath:$b}})' "$S" >"$S.new" && mv "$S.new" "$S"
-
-jq --arg b "$APP/bin/codex" --arg home "$T3_HOME/codex" --arg real "$CODEX" '
-  .providerInstances.codex = ((.providerInstances.codex // {}) *
-    {driver:"codex", enabled:($real != ""), config:{binaryPath:$b, homePath:$home}})' "$S" >"$S.new" && mv "$S.new" "$S"
-
-for agent in pi opencode; do
-  enabled=false; [ ! -x "$APP/bin/$agent-real" ] || enabled=true
-  jq --arg a "$agent" --arg b "$APP/bin/$agent" --argjson enabled "$enabled" '
-    .providerInstances[$a] = ((.providerInstances[$a] // {}) *
-       {driver:$a, enabled:$enabled, config:({binaryPath:$b} + (if $a=="opencode" then {serverUrl:""} else {} end))})' "$S" >"$S.new" && mv "$S.new" "$S"
-done
+# T3 Code runs our wrappers instead of the agents. All at once or not at all: with half of it, chats would run outside containers.
+have() { [ -x "$APP/bin/$1-real" ] && echo true || echo false; }
+jq --arg bin "$APP/bin" --arg home "$T3_HOME/codex" --argjson claude "$(have claude)" --argjson codex "$(have codex)" --argjson pi "$(have pi)" --argjson opencode "$(have opencode)" '
+  def file: if . == "claudeAgent" then "claude" else . end;
+  def provider(name; on; more): .providerInstances[name] = ((.providerInstances[name] // {}) * {driver: name, enabled: on, config: ({binaryPath: ($bin + "/" + (name | file))} + more)});
+  .defaultThreadEnvMode //= "worktree"
+  | provider("claudeAgent"; $claude; {}) | provider("codex"; $codex; {homePath: $home})
+  | provider("pi"; $pi; {}) | provider("opencode"; $opencode; {serverUrl: ""})' "$S" >"$S.new" && [ -s "$S.new" ] && mv "$S.new" "$S" || {
+  rm -f "$S.new"; echo "Couldn't update T3 Code's settings in $S. Is that file damaged? Move it away and run this again." >&2; exit 1; }
 
 cat >"$UNITS/cathouse.service" <<E
 [Unit]

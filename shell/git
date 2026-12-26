@@ -1,8 +1,9 @@
 #!/bin/bash
 # Git inside a container. A session sees only its own worktree, so to Git the project's others look deleted.
 # Cleaning them up from in here would unregister worktrees that other sessions are using.
-args=("$@"); i=0
+args=("$@"); i=0; there=()
 while [[ ${args[i]:-} == -* ]]; do   # options before the command, such as -C folder
+  [ "${args[i]}" != -C ] || there+=("${args[i + 1]:-.}")
   case ${args[i]} in -C|-c|--git-dir|--work-tree|--namespace|--config-env) i=$((i + 2)) ;; *) i=$((i + 1)) ;; esac
 done
 if [ "${args[i]:-}" = worktree ]; then
@@ -11,7 +12,7 @@ if [ "${args[i]:-}" = worktree ]; then
     remove|move)
       for path in "${args[@]:i + 2}"; do
         [[ $path == -* ]] && continue
-        [ -e "$path" ] && break
+        (for place in "${there[@]}"; do cd "$place" || exit; done 2>/dev/null; [ -e "$path" ]) && break
         echo "cathouse: $path can't be seen from this container. Run this outside it." >&2; exit 1
       done ;;
   esac

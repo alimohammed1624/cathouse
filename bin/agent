@@ -8,6 +8,7 @@ import re
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 env = os.environ
@@ -52,7 +53,7 @@ def gateways():
         configured.append(address)
         if provider == "anthropic":
             url = url.removesuffix("/v1") + "/v1"
-        request = Request(reachable(url) + "/models", headers={"Authorization": "Bearer " + env[token]})
+        request = Request(reachable(url) + "/models", headers={"Authorization": "Bearer " + env[token], "Host": urlsplit(url).netloc})   # some check the name
         try:
             with urlopen(request, timeout=4) as response:
                 ids = [m["id"] for m in json.load(response)["data"] if m.get("id")]
@@ -61,7 +62,8 @@ def gateways():
             refused = getattr(error, "code", None) in (401, 403)
             print(f"cathouse: the gateway in {address} " + ("refused its key" if refused else "didn't give a list of models"), file=sys.stderr)
         # Some gateways serve both APIs from the same catalog.
-        if env.get("CATHOUSE_ANTHROPIC_KEY") and env.get("CATHOUSE_CODEX_KEY"):
+        base = lambda address: address.rstrip("/").removesuffix("/v1")
+        if gateway and base(gateway) == base(env.get("CATHOUSE_CODEX_URL", "")):
             ids = [i for i in ids if ("claude" in i.lower()) == (provider == "anthropic")]
         if ids:
             yield provider, url, token, ids

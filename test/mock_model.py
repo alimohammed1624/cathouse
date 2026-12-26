@@ -34,7 +34,7 @@ class H(BaseHTTPRequestHandler):
                 item = dict(type="custom_tool_call", name="exec", call_id="call_"+ident, id="ctc_"+ident, input=
                             f"const r = await tools.{name}({json.dumps(args)}); text(r.output); if (r.session_id) text('session ID ' + r.session_id);")
         else:
-            if last["type"].endswith("_call_output"):
+            if last.get("type", "").endswith("_call_output"):
                 out = last["output"]
                 result = "RESULT: " + (out if isinstance(out, str) else "\n".join(b.get("text", "") for b in out))
             else:

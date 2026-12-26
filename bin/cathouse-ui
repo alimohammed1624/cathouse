@@ -251,7 +251,7 @@ def status():
     rooms = sessions()
     return dict(sessions=rooms, storage=storage() if rooms is not None else None,
                 cleanup=active("cathouse-clean.timer"), models=model_status(env), limits=limit_status(env), customLimits=custom_limits(env), computer=COMPUTER,
-                signing=[p for p in LOGINS if logins[p]["state"] in ACTIVE],
+                t3data=(T3_HOME / "userdata/statev2.sqlite").exists(), signing=[p for p in LOGINS if logins[p]["state"] in ACTIVE],
                 limitsRev=revision(env, LIMIT_KEYS),
                 t3=dict(server=active("cathouse.service"), ports=active("cathouse-ports.service"))
                 if has_t3() else None)
@@ -371,6 +371,7 @@ FAILURES = [
     ("already open on these files", "Another running session has the same files open, such as a folder inside this one. Stop that one first."),
     ("project folder", "Its project folder was moved or deleted."),
     ("no folder at", "Its project folder was moved or deleted."),
+    ("fresh container in the meantime", "It got a fresh container since you opened this page. Check it, then try again."),
     ("storage for containers is full", "The storage for containers is full. Remove sessions you don’t need."),
     ("too long", "The path to its project folder is too long for a container. Move the project somewhere shorter."),
     ("file watchers", "Too many containers are running for this computer’s Linux limits. Stop one, or run the installer again."),
@@ -378,11 +379,14 @@ FAILURES = [
 ]
 
 
-def command(*args, timeout=150):
+def command(*args, timeout=150, expect=None):
     """Run cathouse. Returns its output, or raises a Problem that says why it failed."""
-    try:
-        r = subprocess.run([CLI, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    try:   # it checks that it's still the container the page showed, once nothing else can change that
+        r = subprocess.run(["timeout", "-k", "30", str(timeout), CLI, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout + 40,
+                           env={**os.environ, **({"CATHOUSE_EXPECT": expect} if expect else {})})   # asked to stop first, so it can undo what's half done
     except subprocess.TimeoutExpired:
+        raise Problem("That took too long. Check that Incus is responding.")
+    if r.returncode in (124, 137):
         raise Problem("That took too long. Check that Incus is responding.")
     if r.returncode:
         text = r.stderr.decode(errors="replace")
@@ -450,7 +454,7 @@ def action(data):
             on = {r["name"] for r in sessions() or rooms if r["state"] == "running"}
             return [r["name"] for r in rooms if r["state"] == "running" and r["name"] not in on | {name}]
         try:
-            command(cmd, name, *extra)
+            command(cmd, name, *extra, expect=room["id"])
         except Problem as error:
             error.stopped = displaced()
             raise

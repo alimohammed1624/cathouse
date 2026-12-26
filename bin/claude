@@ -13,6 +13,9 @@ args = sys.argv[1:]
 thread = os.getenv("T3CODE_THREAD_ID")
 if not thread:
     real = os.getenv("CATHOUSE_REAL_CLAUDE", str(Path(__file__).resolve().with_name("claude-real")))
+    if os.path.exists("/etc/cathouse-mac"):   # there, the Mac's own localhost has another name
+        os.environ["ANTHROPIC_BASE_URL"] = re.sub(r"^(https?://)(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)", r"\1host.docker.internal", os.getenv("ANTHROPIC_BASE_URL", ""))
+        os.environ["ANTHROPIC_BASE_URL"] or os.environ.pop("ANTHROPIC_BASE_URL")
     os.execv(real, [real, *args])
 
 # T3 resumes even a first turn that never reached Claude. Only retry that ID as new.
@@ -30,18 +33,23 @@ proc = subprocess.Popen(["setpriv", "--pdeathsig", "TERM", Path(__file__).resolv
                          thread, os.getcwd(), "/usr/local/bin/claude", *args], stderr=subprocess.PIPE)
 for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     signal.signal(number, lambda received, _: proc.send_signal(received))
-reason = None
+reason = last = None
 for line in proc.stderr:
     sys.stderr.buffer.write(line)
     sys.stderr.buffer.flush()
     if line.startswith(b"cathouse: "):
         reason = line.decode(errors="replace").strip()
+    last = line.decode(errors="replace").strip() or last
 status = proc.wait()
 
 
 def receive(seconds):
     if select.select([sys.stdin], [], [], seconds)[0]:
-        return json.loads(sys.stdin.buffer.raw.readline() or b"{}")
+        try:
+            message = json.loads(sys.stdin.buffer.raw.readline() or b"{}")
+            return message if isinstance(message, dict) else {}
+        except ValueError:   # a prompt somebody piped in
+            pass
     return {}
 
 
@@ -49,8 +57,9 @@ def send(**message):
     print(json.dumps(message), flush=True)
 
 
-# cathouse failed before Claude ran, so T3's first request is still waiting. Answer it, then fail the turn with the reason.
-if status > 0 and reason:
+# If T3's first request is still waiting, Claude never ran. Answer it, then fail the turn with the reason.
+if status > 0:
+    reason = reason or last or "cathouse: Claude couldn't start in this chat's container"
     message = receive(2)
     if message.get("type") == "control_request" and message["request"].get("subtype") == "initialize":
         if unstarted:

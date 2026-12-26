@@ -184,13 +184,13 @@ check "and a refused one leaves nothing behind" "$($C lineup | grep -c /notes)" 
 "$C" rm "n1$X"
 check "survives a limit that isn't a number" "$(CATHOUSE_MAX_RUNNING=abc $C run "$W/plain" echo went-on </dev/null 2>&1)" "went-on"
 check "won't share the whole home folder" "$($C run "$HOME" true </dev/null 2>&1)" "whole home folder"
-mkdir "$W/bin"; printf '#!/bin/sh\ncase "$*" in "list ^cathouse"*"-c s -f csv") echo no >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/bin/incus"; chmod +x "$W/bin/incus"
+mkdir "$W/bin"; printf '#!/bin/sh\ncase "$*" in "list ^cathouse"*) echo no >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/bin/incus"; chmod +x "$W/bin/incus"
 $C run "$W/plain" sudo touch /opt/precious </dev/null
 mkdir "$W/deaf-list"; printf '#!/bin/sh\ncase "$*" in "list ^cathouse-[0-9a-f]{12}"*"status=running"*) echo no >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/deaf-list/incus"; chmod +x "$W/deaf-list/incus"
 $C run "$W/plain" sleep 60 </dev/null & up "$W/plain"
 check "never opens files twice because Incus didn't answer" "$(PATH=$W/deaf-list:$PATH $C warmup "dl$X" "$W/plain" 2>&1)" "couldn't get the list of sessions"
 "$C" lightsout "$W/plain"; wait $! 2>/dev/null; "$C" rm "dl$X" 2>/dev/null
-check "a failed lookup is an error" "$(PATH=$W/bin:$PATH $C run "$W/plain" true </dev/null 2>&1)" "couldn't look this session up"
+check "a failed lookup is an error" "$(PATH=$W/bin:$PATH $C run "$W/plain" true </dev/null 2>&1)" "couldn't get the list of sessions"
 check "and deletes nothing" "$($C run "$W/plain" ls /opt/precious </dev/null 2>&1)" "/opt/precious"
 
 # A full pool shows up as all sorts of errors, so this stands in for one.
@@ -284,9 +284,12 @@ mkdir "$W/a,b"; $C run "$W/a,b" true </dev/null
 check "lists folders with commas as they are" "$($C lineup)" "/a,b"
 f=$($C name "folder:$W/a,b"); $C run "$W/a,b" sudo touch /opt/mine </dev/null
 "$C" freshenup "$f" >/dev/null 2>&1 & sleep .7
-check "a command waits for a fresh container on its way" "$($C run "$W/a,b" sh -c 'ls /opt/mine; echo came-up' </dev/null 2>&1)" "came-up"
+check "a command waits for a fresh container on its way" "$($C run "$W/a,b" sh -c 'test ! -e /opt/mine && echo came-up-fresh' </dev/null 2>&1)" "came-up-fresh"
 wait $!; incus stop -f "$f" </dev/null; incus rename "$f" "cathouse-old-${f#cathouse-}" </dev/null
-check "recovers from an interrupted one" "$($C run "$W/a,b" echo recovered </dev/null 2>&1; incus list '^cathouse-old-' -c n -f csv </dev/null)" "recovered"
+check "recovers from an interrupted one" "[$($C run "$W/a,b" echo recovered </dev/null 2>/dev/null)$(incus list '^cathouse-old-' -c n -f csv </dev/null)]" "[recovered]"
+incus stop -f "$f" </dev/null; $C run "$W/a,b" sudo touch /opt/last-good </dev/null; incus stop -f "$f" </dev/null; incus rename "$f" "cathouse-old-${f#cathouse-}" </dev/null; incus copy cathouse-base/ready "$f" </dev/null
+CATHOUSE_BASE=no-such-base $C freshenup "$f" >/dev/null 2>&1
+check "and never gives up the last good one" "$($C run "$W/a,b" ls /opt/last-good </dev/null 2>&1)" "/opt/last-good"
 "$C" rm "$f"
 if [ -x "${C%/*}/pi-real" ]; then
   mv "$B/pi/settings.json" "$W/pi-settings" 2>/dev/null
@@ -350,6 +353,46 @@ RUN: $guard && cat /proc/sys/kernel/hostname > host && cp host /tmp/$agent-$X &&
   check "$agent refuses the shared checkout" "$(cat "$W/int")" refused
   check "$agent gets the image and interrupt stops the process" "$(cat "$W/int")" stopped
 done
+# Archived chats give up their container after a minute, and deleted ones at once. Set in T3 Code's database, as its command line can't.
+cleanup
+new "arc$X" "CODEWORD-arc$X" >"$W/a" & new "del$X" "CODEWORD-del$X" >"$W/b" & wait
+T1=$(jq -r .threadId "$W/a"); T2=$(jq -r .threadId "$W/b")
+mark() { python3 -I -c 'import sqlite3,sys; d=sqlite3.connect(sys.argv[1],timeout=20); d.execute(f"update orchestration_v2_projection_threads set {sys.argv[2]}=strftime(\"%Y-%m-%dT%H:%M:%fZ\",\"now\") where thread_id=?",(sys.argv[3],)); d.commit()' "$B/userdata/statev2.sqlite" "$1" "$2"; }
+both() { echo "$(state "$T1"),$(state "$T2")"; }
+before=$(both); mark archived_at "$T1"; CATHOUSE_ARCHIVE_GRACE=600 "$C" clean >/dev/null 2>&1
+check "archiving a chat can still be undone" "$before $(both)" "RUNNING,RUNNING RUNNING,RUNNING"
+mark deleted_at "$T2"
+printf '#!/bin/sh\ncase "$1" in delete) echo no >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/bin/incus"
+check "a cleanup that fails says so" "$(PATH=$W/bin:$PATH CATHOUSE_ARCHIVE_GRACE=0 "$C" clean 2>&1; echo "exit=$?")" "exit=1"
+CATHOUSE_ARCHIVE_GRACE=0 "$C" clean >/dev/null 2>&1
+check "then archived and deleted chats' containers go" "[$(both)]" "[,]"
+check "but never their files" "$(ls -d "$(tree "arc$X")" "$(tree "del$X")" | wc -l)" "2"
+T1= T2=
+# A project that is itself a worktree is still one that others would share.
+git -C "$W/repo" worktree add -q -b "wt$X" "$W/wt" main; t3 project add --base-dir "$B" "$W/wt" </dev/null >/dev/null
+check "a project that's itself a worktree is refused too" "$(timeout 60 t3 thread start --base-dir "$B" "$W/wt" hello --title "wt$X" --provider claudeAgent --model claude-sonnet-5-6 --wait --json </dev/null 2>/dev/null | head -1)" "own checkout"
+# Interrupted at every awkward moment.
+mkdir "$W/cut"; f=$($C name "folder:$W/cut"); real=$(command -v incus)
+printf '#!/bin/sh\n%s "$@"; s=$?; case "$1" in copy) kill -9 $PPID ;; esac; exit $s\n' "$real" >"$W/bin/incus"
+PATH=$W/bin:$PATH $C warmup "$W/cut" >/dev/null 2>&1; left=$(incus list "^$f\$" -c s -f csv </dev/null)
+$C warmup "$W/cut" >/dev/null 2>&1
+check "one that was killed while being made is made again, with its limits" "$left $(incus config device get "$f" root size </dev/null) $(incus config device get "$f" t3 listen </dev/null)" "STOPPED 10GiB tcp:127.0.0.1:3780"
+"$C" rm "$W/cut"
+printf '#!/bin/sh\ncase "$1" in start) sleep 20 ;; esac\nexec %s "$@"\n' "$real" >"$W/bin/incus"
+PATH=$W/bin:$PATH timeout 8 $C warmup "$W/cut" >/dev/null 2>&1; sleep 1
+check "a cancelled start undoes itself, and holds nobody up" "[$(incus list "^$f\$" -c s -f csv </dev/null)] $(flock -n "$XDG_RUNTIME_DIR/cathouse/start.lock" echo free)" "[] free"
+printf '#!/bin/sh\ncase "$1" in exec) case "$*" in *setpriv*) exit 1 ;; esac ;; esac\nexec %s "$@"\n' "$real" >"$W/bin/incus"
+CLAUDE_CODE_OAUTH_TOKEN=left-behind PATH=$W/bin:$PATH $C run "$W/cut" codex --version >/dev/null 2>&1; left=$(ls "$XDG_RUNTIME_DIR/cathouse/$f" | grep -c '^env')
+if [ -x "${C%/*}/pi-real" ]; then
+  $C run "$W/cut" pi --version </dev/null >/dev/null 2>&1
+  check "a failed command's sign-in never reaches the other kind of agent" "$left $(ls "$XDG_RUNTIME_DIR/cathouse/$f" | grep -c '^env')" "1 0"
+fi
+"$C" rm "$W/cut"
+# What the page asks for is only done to the container it showed.
+mkdir "$W/shown"; $C run "$W/shown" true </dev/null
+check "the page can't act on a container that was replaced" "$(CATHOUSE_EXPECT=another $C checkout "$W/shown" 2>&1; $C lineup | grep -c /shown)" "fresh container in the meantime
+1"
+"$C" rm "$W/shown"
 # The uninstaller, let loose on a copy with everything outside it faked: "delete history" never touches a working copy.
 u=$W/un; copy=$u/t3/worktrees/repo/tree; mkdir -p "$u/fake" "$u/home" "$u/t3/claude" "$copy/empty" "$u/t3/worktrees/gone"
 for c in incus systemctl sudo loginctl; do printf '#!/bin/sh\nexit 0\n' >"$u/fake/$c"; chmod +x "$u/fake/$c"; done
@@ -363,9 +406,9 @@ n=$("$C" name "$p"); mkfifo "$W/in"
 for sig in TERM KILL; do
   sleep 40 >"$W/in" & holder=$!
   (cd "$W/plain" && CATHOUSE_ALLOW_SHARED=1 T3CODE_THREAD_ID=$p exec "${C%/*}/claude" -p 'RUN: sleep 47' --dangerously-skip-permissions <"$W/in" >/dev/null 2>&1) & wrapper=$!
-  for _ in {1..40}; do incus exec "$n" -- pgrep -f '[s]leep 47' </dev/null >/dev/null 2>&1 && break; sleep .5; done
+  ran=never-ran; for _ in {1..40}; do incus exec "$n" -- pgrep -f '[s]leep 47' </dev/null >/dev/null 2>&1 && { ran=ran; break; }; sleep .5; done
   kill -$sig $wrapper; sleep 3
-  check "Claude stops with its wrapper ($sig)" "[$(incus exec "$n" -- sh -c 'pgrep -fc "[s]leep 47|[c]laude -p"' </dev/null)]" "[0]"
+  check "Claude stops with its wrapper ($sig)" "$ran [$(incus exec "$n" -- sh -c 'pgrep -fc "[s]leep 47|[c]laude -p"' </dev/null)]" "ran [0]"
   kill $holder
 done
 "$C" rm "$p"

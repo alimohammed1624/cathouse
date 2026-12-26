@@ -1,505 +1,935 @@
-#!/bin/bash
-# cathouse: a disposable Incus container for each coding agent session.
-#   ls,      lineup                          list the containers
-#   start,   warmup <folder>                 create or start one, without running anything in it
-#   run,     entertain <folder> [command...] run an agent or any command on a folder, in the folder's own container
-#   shell,   visit <session>                 open a shell inside it
-#   keep,    overnight <session> [off]       keep it running even when idle
-#   stop,    lightsout <session>             stop it
-#   fresh,   freshenup <session>             same session, fresh container
-#   rm,      checkout <session>              remove it; its project files and agent history stay
-#   ui,      frontdesk                       open the web controls
-#   clean,   housekeeping                    stop idle containers, and remove those of archived or deleted T3 Code chats
-#   name <session>                           print the container name
-#   exec <session> <folder> <command...>     run a command inside it, with this environment's agent settings
-# <session> is a project folder, a container name from `cathouse ls`, a T3 Code thread ID, or any name you choose.
-set -euo pipefail
-usage() { sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0"; }
-case ${1:-} in
-  ui|frontdesk) exec "$(dirname "$(readlink -f "$0")")/cathouse-ui" open ;;
-  help|-h|--help) usage; exit ;;
-esac
-# Settings from the env file. CATHOUSE_* can be overridden by the environment; model settings can't, as they must suit containers.
-ENVFILE=${CATHOUSE_ENV:-$HOME/.config/cathouse/env}
-# With access to Claude saved, nothing of the caller's is mixed in, or one's key could reach the other's address.
-if grep -qsE '^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN=)' "$ENVFILE" || [ -e "${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}/claude/.credentials.json" ]; then
-  for k in $(compgen -e); do case $k in *_MODEL) ;; ANTHROPIC_*|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_*) unset "$k" ;; esac; done
-fi
-if [ -r "$ENVFILE" ]; then
-  while IFS= read -r kv || [ -n "$kv" ]; do
-    case $kv in \#*|"") ;; CATHOUSE_*=*) k=${kv%%=*}; [ -n "${!k:-}" ] || export "$kv" ;; *=*) export "$kv" ;; esac
-  done <"$ENVFILE"
-fi
-# Many gateways on your own computer need no key, but agents insist on sending one.
-[ -z "${ANTHROPIC_BASE_URL:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}" ] || export ANTHROPIC_AUTH_TOKEN=none
-[ -z "${CATHOUSE_CODEX_URL:-}" ] || [ -n "${CATHOUSE_CODEX_KEY:-}" ] || export CATHOUSE_CODEX_KEY=none
-T3_PORT=${CATHOUSE_T3_PORT:-3780}
-T3_HOME=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}
-DB=$T3_HOME/userdata/statev2.sqlite
-export CLAUDE_CONFIG_DIR=$T3_HOME/claude   # never the caller's own, or history would move with it
-BIN=$(dirname "$(readlink -f "$0")")
-CLAUDE=${CATHOUSE_REAL_CLAUDE:-$BIN/claude-real}
-CODEX=$BIN/codex-real
-BASE=cathouse-base/ready
-[ ! -x "$CODEX" ] || BASE=cathouse-base/codex
-BASE=${CATHOUSE_BASE:-$BASE}
-GRACE=${CATHOUSE_ARCHIVE_GRACE:-60}   # seconds; archiving a chat can be undone
-IDLE=${CATHOUSE_IDLE:-1800}           # seconds without activity before a container is stopped
-MAX=${CATHOUSE_MAX_RUNNING:-3}        # containers running at once
-MAC=; [ ! -e /etc/cathouse-mac ] || MAC=/Users/$(id -un)   # the Mac's own home folder, when this runs in its Docker container
-for k in GRACE:60 IDLE:1800 MAX:3; do   # someone may have edited the file by hand
-  v=${k%%:*}; [[ ${!v} =~ ^[0-9]{1,9}$ ]] || { echo "note: the setting for $v isn't a number, so ${k#*:} is used" >&2; printf -v "$v" %s "${k#*:}"; }
-done
-RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cathouse
-umask 077; mkdir -p "$RUN"
-# With pipefail, `| grep -q` can fail on a match, by closing the pipe on a command that is still writing.
+#!/usr/bin/python3 -I
+"""cathouse: a disposable Incus container for each coding agent session.
+  ls,      lineup                          list the containers
+  start,   warmup <folder>                 create or start one, without running anything in it
+  run,     entertain <folder> [command...] run an agent or any command on a folder, in the folder's own container
+  shell,   visit <session>                 open a shell inside it
+  keep,    overnight <session> [off]       keep it running even when idle
+  stop,    lightsout <session>             stop it
+  fresh,   freshenup <session>             same session, fresh container
+  rm,      checkout <session>              remove it; its project files and agent history stay
+  ui,      frontdesk                       open the web controls
+  clean,   housekeeping                    stop idle containers, and remove those of archived or deleted T3 Code chats
+  name <session>                           print the container name
+  exec <session> <folder> <command...>     run a command inside it, with this environment's agent settings
+<session> is a project folder, a container name from `cathouse ls`, a T3 Code thread ID, or any name you choose."""
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
 
-# Bash ignores `set -e` inside functions called from a condition, so failures are passed up explicitly.
-die() { echo "cathouse: $*" >&2; return 1; }
-note() { echo "note: $*" >&2; }   # unlike what follows "cathouse: ", never the reason that something failed
-bad() { echo "cathouse: $*" >&2; exit 2; }   # wrong usage
-name_of() { [[ $1 =~ ^cathouse-[0-9a-f]{12}$ ]] && printf %s "$1" || printf 'cathouse-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
-q() { # incus, quietly; waits its turn if something else, such as cathouse-ports, is changing the same container
-  local err
-  for _ in {1..40}; do
-    err=$(incus "$@" </dev/null 2>&1 >/dev/null) && return
-    [[ $err == *"ETag doesn't match"* || $err == *"is busy running"* ]] || break
-    sleep 0.25
-  done
-  echo "$err" >&2; return 1
-}
-halt() { # container; asks nicely first
-  [ "$(status_of "$1")" != STOPPED ] || return 0
-  q stop "$1" --timeout 15 2>/dev/null || q stop -f "$1" || [ "$(status_of "$1")" = STOPPED ]
-}
-devices_of() { incus list "^$1\$" -f json </dev/null | jq -r '.[].devices // {} | keys[]'; }   # `config device list` draws a table since Incus 7
-rooms() { # jq-filter [status=running] -> a line for each session; fails if Incus doesn't answer, so that's never taken for "none"
-  local all; all=$(incus list '^cathouse-[0-9a-f]{12}$' ${2:+"$2"} -f json </dev/null) && jq -er "if type == \"array\" then ([.[] | $1 | @tsv] | join(\"\\n\")) else error end" <<<"$all" ||
-    die "couldn't get the list of sessions from Incus. Try again."
-}
-status_of() { incus list "^$1\$" -c s -f csv </dev/null; }
+env = os.environ
+HOME = env["HOME"]
+UID, GID = os.getuid(), os.getgid()
+BIN = Path(__file__).resolve().parent
+T3_HOME = env.get("CATHOUSE_T3_HOME") or HOME + "/.t3-cathouse"
+FULL = "the storage for containers is full. Remove sessions you don't need, here or with:  cathouse frontdesk"
 
-private() { # full path -> why it can't be shared, if it can't
-  local own
-  for own in "$HOME" $MAC; do
-    [ "$1" != / ] && [[ $own/ != "$1"/* ]] || { echo "that would share your whole home folder, with everything in it. Choose a project folder inside it."; return; }
-  done
-  case $1 in "$T3_HOME"/worktrees/*|"$T3_HOME"/scratch/*) return ;; esac   # a chat's own; the second kind has no project
-  for own in "$T3_HOME" "$HOME/.config/cathouse"; do
-    [[ $1/ != "$own"/* && $own/ != "$1"/* ]] || { echo "that folder holds cathouse's saved keys and every session's history. Choose a project folder."; return; }
-  done
-  case $1 in "$HOME"/*|"${MAC:-$HOME}"/*|/var/www/?*|/usr/src/?*|/usr/local/src/?*) return ;; esac
-  own=${1#/}; own=${own%%/*}
-  case $own in tmp|run|dev|etc|usr|var|boot|root|proc|sys|bin|sbin|lib*)   # sharing one would put this computer's own under the container's system
-    echo "folders in /$own can't be shared, because each container has its own. Use one elsewhere." ;; esac
-}
-# What a session can see: the whole repository its folder is in, unless that takes in something private. Decided when it's
-# created and never widened later, for example because someone turned a folder above it into a repository.
-scope_of() { # cwd
-  local top; top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && [ -z "$(private "$top")" ] && echo "$top" || echo "$1"
-}
 
-mounts_for() { # cwd container -> lines of: device, source, path in container, read-only
-  local cwd=$1 root f g seen=() s i=0 cfg=$CLAUDE_CONFIG_DIR
-  root=$(incus config get "$2" user.cathouse.scope </dev/null) || return 1
-  if [ -z "$root" ] || [ ! -d "$root" ] || [[ $cwd/ != "$root"/* ]]; then root=$(scope_of "$cwd"); q config set "$2" user.cathouse.scope="$root" || return 1; fi
-  # A folder session created by entertain may be reopened by name, including from the UI.
-  if [ -d "$root/.git" ] && [ "${CATHOUSE_ALLOW_SHARED:-0}" != 1 ] && [ "$(thread_of "$2")" != "folder:$cwd" ]; then
-    die "this session uses the project's own checkout, which others would share. Start it in a new worktree.$([ -n "${T3CODE_THREAD_ID:-}" ] || echo " Or leave out the name:  cathouse warmup <folder>")"; return 1
-  fi
-  printf 'work\t%s\t%s\tfalse\n' "$root" "$root"
-  printf 'gitcli\t%s\t/usr/local/bin/git\ttrue\n' "$(dirname "$BIN")/shell/git"
-  while IFS= read -r f; do
-    g=$(git -C "${f%/.git}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
-    [ -z "$(private "$g")" ] || continue
-    for s in "$root" "${seen[@]}"; do case $g/ in "$s"/*) continue 2 ;; esac; done
-    seen+=("$g"); printf 'git%s\t%s\t%s\tfalse\n' "$i" "$g" "$g"; i=$((i + 1))
-  done < <(find "$root" -maxdepth 3 -name .git -type f 2>/dev/null | awk '{print length, $0}' | sort -n | cut -d' ' -f2-)
-  mkdir -p "$T3_HOME/userdata/attachments" || return 1
-  printf 'attach\t%s\t%s\tfalse\n' "$T3_HOME/userdata/attachments" "$T3_HOME/userdata/attachments"
-  # A Pi or OpenCode session never gets Claude's or Codex's sign-in folders.
-  if [ "${profile:-$(incus config get "$2" user.cathouse.profile </dev/null)}" = api ]; then
-    local pkg
-    if [ -x "$BIN/pi-real" ]; then
-      mkdir -p -m 700 "$T3_HOME/pi" || return 1
-      printf 'pi\t%s\t%s\tfalse\n' "$T3_HOME/pi" "$T3_HOME/pi"
-      printf 'picli\t%s\t/usr/local/bin/pi\ttrue\n' "$BIN/agent"
-      pkg=$(readlink -f "$BIN/pi-package"); printf 'pipkg\t%s\t%s\ttrue\n' "$pkg" "$pkg"
-      printf 'pinode\t%s\t/usr/local/bin/node\ttrue\n' "$(readlink -f "$BIN/pi-node")"
-    fi
-    if [ -x "$BIN/opencode-real" ]; then
-      # Only OpenCode's own folders, in their usual places. Anything else an agent installs stays in the container.
-      root=$T3_HOME/opencode; mkdir -p -m 700 "$root" "$root/data/opencode" "$root/config/opencode" "$root/state/$2/opencode" || return 1
-      printf 'opencodedata\t%s\t%s\tfalse\n' "$root/data/opencode" "$HOME/.local/share/opencode"
-      printf 'opencodeconfig\t%s\t%s\tfalse\n' "$root/config/opencode" "$HOME/.config/opencode"
-      printf 'opencodestate\t%s\t%s\tfalse\n' "$root/state/$2/opencode" "$HOME/.local/state/opencode"
-      printf 'opencodecli\t%s\t/usr/local/bin/opencode\ttrue\n' "$BIN/agent"
-      printf 'opencodereal\t%s\t/usr/local/bin/opencode-real\ttrue\n' "$(readlink -f "$BIN/opencode-real")"
-    fi
-    return 0
-  fi
-  mkdir -p "$cfg" || return 1
-  printf 'claude\t%s\t%s\tfalse\n' "$cfg" "$cfg"
-  if [ -x "$CODEX" ]; then
-    local real; real=$(readlink -f "$CODEX")
-    mkdir -p "$T3_HOME/codex" || return 1
-    printf 'codex\t%s\t%s\tfalse\n' "$T3_HOME/codex" "$T3_HOME/codex"
-    printf 'codexcli\t%s\t/usr/local/bin/codex\ttrue\n' "$(dirname "$BIN")/shell/codex"
-    printf 'codexpkg\t%s\t/usr/local/codex\ttrue\n' "${real%/bin/codex}"   # with the helpers beside it
-  fi
-  [ ! -x "$CLAUDE" ] || printf 'cli\t%s\t/usr/local/bin/claude\ttrue\n' "$(readlink -f "$CLAUDE")"
-}
+class Failure(Exception):
+    """Something the person needs to know. The last line that starts with "cathouse: " is also what T3 Code shows."""
 
-# Attaches folders, and re-attaches any that moved or were replaced. Leaves the rest alone, as agents may be working in them.
-sync_mounts() { # container cwd
-  local n=$1 list devices known before changed="" dev src path ro id shift moved=() m want=" "
-  list=$(mounts_for "$2" "$n") || return 1
-  list+=$'\n'"env"$'\t'"$RUN/$n"$'\t'"/var/lib/cathouse"$'\t'"false"
-  devices=$'\n'$(devices_of "$n")$'\n'; known=" $(incus config get "$n" user.cathouse.mounts </dev/null) "; id=; before=$known
-  while IFS=$'\t' read -r dev src path ro; do
-    id=$(echo "$src $path $ro $(stat -Lc %d:%i "$src")" | sha256sum | cut -c1-12) || return 1
-    want+="$dev=$id "
-    if [[ $devices == *$'\n'$dev$'\n'* ]]; then
-      for m in "${moved[@]}"; do case $path/ in "$m"/*) known=${known/ $dev=$id / } ;; esac; done   # hidden under one that moved
-      [[ $known != *" $dev=$id "* ]] || continue
-      q config device remove "$n" "$dev" || return 1
-    fi
-    # Folders shared from a Mac already belong to whoever opens them, and can't be shifted.
-    [[ $(stat -f -c %T "$src") == fuse* ]] && shift=false || shift=true
-    q config device add "$n" "$dev" disk source="$src" path="$path" readonly="$ro" shift="$shift" || return 1
-    moved+=("$path")
-  done <<<"$list"
-  for dev in $devices; do
-    case $dev in trees|work|git*|claude|attach|cli|codex*|pi*|opencode*|env)
-      [[ $want == *" $dev="* ]] || q config device remove "$n" "$dev" || return 1 ;; esac
-  done
-  [ "$before" = "$want" ] && [ "$known" = "$before" ] || changed=1
-  known=$(incus config get "$n" user.cathouse.lineage </dev/null); id=$(lineage "$(incus config get "$n" user.cathouse.scope </dev/null)")
-  [ "$known" = "$id" ] || q config set "$n" user.cathouse.lineage="$id" || return 1
-  stat -c %d:%i "$2" >"$RUN/$n.seen"   # lets clean tell cheaply whether the folder was replaced
-  [ -z "$changed" ] || touch "$RUN/$n.mounted"
-  [ -z "$changed" ] || q config set "$n" user.cathouse.mounts="${want:1:-1}" user.cathouse.cwd="$2" ${profile:+user.cathouse.profile="$profile"}
-}
 
-# To share a folder inside the home folder, Incus makes the ones above it, as root. Gives those to the agent.
-own_home() { # container
-  [ -e "$RUN/$1.mounted" ] || return 0
-  local paths; mapfile -t paths < <(incus list "^$1\$" -f json </dev/null | jq -r '.[].devices[] | select(.type == "disk").path')
-  incus exec "$1" -- sh -c 'home=$1 owner=$2; shift 2
-    for p; do
-      while p=${p%/*}; [ "$p" != "$home" ] && [ "${p#"$home"/}" != "$p" ]; do mountpoint -q "$p" || [ "$(stat -c %u "$p")" != 0 ] || chown "$owner" "$p"; done
-    done' sh "$HOME" "$(id -u):$(id -g)" "${paths[@]}" </dev/null && rm -f "$RUN/$1.mounted"
-}
+class Usage(Failure):
+    pass
 
-# Agents commit as you. This is Git's lowest priority, so a repository's own settings still win.
-identify() { # container cwd
-  local n=$1 name email
-  name=$(${MAC:+env GIT_CONFIG_GLOBAL="$MAC/.gitconfig"} git -C "$2" config user.name 2>/dev/null) || true
-  email=$(${MAC:+env GIT_CONFIG_GLOBAL="$MAC/.gitconfig"} git -C "$2" config user.email 2>/dev/null) || true
-  [ "$(incus config get "$n" user.cathouse.git </dev/null)" != "$name <$email>" ] || return 0
-  incus exec "$n" -- sh -c 'git config --system gc.worktreePruneExpire never; [ -z "$1" ] || git config --system user.name "$1"; [ -z "$2" ] || git config --system user.email "$2"' sh "$name" "$email" </dev/null 2>/dev/null &&
-    q config set "$n" user.cathouse.git="$name <$email>"
-}
 
-# A gateway at localhost is this computer's, not the container's, so its port is passed through.
-sync_gateways() { # container
-  local n=$1 want="" url port dev item listen to
-  answers() { (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null; }
-  for url in "${ANTHROPIC_BASE_URL:-}" "${CATHOUSE_CODEX_URL:-}"; do
-    [[ $url =~ ^(https?)://(localhost|127\.0\.0\.1|\[::1\])(:([0-9]+))?(/|$) ]] || continue
-    port=${BASH_REMATCH[4]}; [ -n "$port" ] || { [ "${BASH_REMATCH[1]}" = https ] && port=443 || port=80; }
-    listen=127.0.0.1; to=127.0.0.1
-    case ${BASH_REMATCH[2]} in "[::1]") listen="[::1]"; to="[::1]" ;; localhost) answers 127.0.0.1 "$port" || ! answers ::1 "$port" || to="[::1]" ;; esac
-    # Inside Docker on a Mac, the computer is host.docker.internal.
-    [ -z "$MAC" ] || to=$(getent ahostsv4 host.docker.internal | awk '{print $1; exit}') || return 1
-    [[ " $want " == *" $port=$listen>"* ]] || want+="${want:+ }$port=$listen>$to"
-  done
-  [ "$(incus config get "$n" user.cathouse.gateways </dev/null)" != "$want" ] || return 0
-  for dev in $(devices_of "$n"); do case $dev in gateway*) q config device remove "$n" "$dev" || return 1 ;; esac; done
-  for item in $want; do
-    port=${item%%=*}; listen=${item#*=}; to=${listen#*>}; listen=${listen%>*}; dev=gateway$port; [ "$listen" = 127.0.0.1 ] || dev+=v6
-    q config device add "$n" "$dev" proxy bind=instance listen="tcp:$listen:$port" connect="tcp:$to:$port" || return 1
-  done
-  q config set "$n" user.cathouse.gateways="$want"
-}
+class IncusError(Failure):
+    pass
 
-copy_base() { # container thread-id cwd
-  q copy "$BASE" "$1" -c user.cathouse.thread="$2" -c user.cathouse.cwd="$3" -c user.cathouse.scope="$(scope_of "$3")" ${CATHOUSE_EXTRA:+-c user.cathouse.extra=true} -c boot.autostart=false -c limits.cpu="${CATHOUSE_CPU:-2}" \
-    -c limits.memory="${CATHOUSE_MEM:-2GiB}"
-}
-equip() { # container
-  q config device override "$1" root size="${CATHOUSE_DISK:-10GiB}" || return 1
-  [ ! -e "$DB" ] || q config device add "$1" t3 proxy bind=instance listen="tcp:127.0.0.1:$T3_PORT" connect="tcp:127.0.0.1:$T3_PORT"
-}
 
-chat_state() { # container thread-id -> archived-seconds deleted idle-seconds busy
-  local row used=0
-  [ ! -e "$RUN/$1/used" ] || used=$(( $(date +%s) - $(stat -c %Y "$RUN/$1/used") ))
-  [ -e "$DB" ] && row=$(sqlite3 -readonly -cmd '.timeout 2000' -separator ' ' "$DB" "select
-      coalesce(cast(strftime('%s','now')-strftime('%s',archived_at) as int),-1), deleted_at is not null,
-      cast(strftime('%s','now')-strftime('%s',updated_at) as int),
-      exists(select 1 from orchestration_v2_projection_runs r where r.thread_id=t.thread_id and r.completed_at is null)
-    from orchestration_v2_projection_threads t where thread_id='${2//\'/\'\'}'") || [ ! -e "$DB" ] || return 1
-  if [ -z "${row:-}" ]; then   # not a T3 Code chat: busy while anything started through cathouse is running in it
-    local busy=0
-    if pgrep -u "$(id -u)" -f "^incus exec $1 " >/dev/null; then busy=1; touch "$RUN/$1/used"; used=0; fi
-    row="-1 0 $used $busy"
-  fi
-  set -- "$1" $row
-  [ ! -e "$RUN/$1/used" ] || [ "$used" -ge "$4" ] || set -- "$1" "$2" "$3" "$used" "$5"
-  ! pgrep -u "$(id -u)" -f "^incus exec $1 -t " >/dev/null || set -- "$1" "$2" "$3" "$4" 1   # open terminal
-  [ "$(incus config get "$1" user.cathouse.keep </dev/null)" != true ] || set -- "$1" "$2" "$3" "$4" 1
-  echo "$2 $3 $4 $5"
-}
+def note(text):   # unlike what follows "cathouse: ", never the reason that something failed
+    print("note:", text, file=sys.stderr, flush=True)
 
-# Two sessions never have the same files open, such as a project and a worktree inside it. Only T3 Code's chats may, as it does that on purpose.
-# A folder can be renamed while it's open, so this compares the folders themselves too, along with everything they're in.
-lineage() { # folder -> it and each folder it's in, as device:inode
-  local p=$1 all=(); while [ -n "$p" ]; do all+=("$p"); p=${p%/*}; done; stat -c %d:%i "${all[@]}" | paste -sd' '
-}
-alone() { # container folder
-  local mine chat n path theirs line own all; all=$(rooms '[.name, .devices.work.path // "-", "-" + (.config["user.cathouse.chat"] // ""), .config["user.cathouse.lineage"] // "none"]' status=running) && mine=$(lineage "$2") && chat=$(incus config get "$1" user.cathouse.chat </dev/null) || return 1
-  while IFS=$'\t' read -r n path theirs line; do
-    [ -n "$n" ] && [ "$n" != "$1" ] && [ "$chat$theirs" != true-true ] || continue
-    [[ $path/ == "$2"/* || $2/ == "$path"/* || " $line " == *" ${mine%% *} "* || " $mine " == *" ${line%% *} "* ]] || {
-      # It isn't where it was. Is it somewhere inside this one now?
-      own=${line%% *}; [ "$own" != none ] && [ "$(stat -c %d:%i "$path" 2>/dev/null)" != "$own" ] &&
-        [ -n "$(find "$2" -type d -inum "${own#*:}" -print -quit 2>/dev/null)" ] || continue; }
-    die "another session is already open on these files, in ${path/#"$HOME"/\~}. Stop it with  cathouse lightsout $n  or use a Git worktree beside the project, not inside it."; return 1
-  done <<<"$all"
-}
 
-make_room() { # stop the longest-idle container if the limit is reached
-  [ -z "${CATHOUSE_EXTRA:-}" ] || return 0   # a short-lived sign-in, which doesn't count
-  local n tid a d idle busy pick best young tries=0 all
-  while all=$(rooms 'select(.config["user.cathouse.extra"] != "true") | [.name, .config["user.cathouse.thread"]]' status=running) || return 1
-    [ "$(grep -c . <<<"$all")" -ge "$MAX" ]; do
-    pick=''; best=-1; young=
-    while IFS=$'\t' read -r n tid; do
-      [ -n "$tid" ] || continue
-      read -r a d idle busy < <(chat_state "$n" "$tid") || continue
-      if [ "$busy" = 0 ] && [ "$idle" -lt 5 ]; then young=1; continue; fi
-      if [ "$busy" = 0 ] && [ "$idle" -gt "$best" ]; then pick=$n best=$idle; fi
-    done <<<"$all"
-    if [ -z "$pick" ] && [ -n "$young" ] && [ $((tries += 1)) -lt 9 ]; then sleep 1; continue; fi
-    [ -n "$pick" ] || { die "$MAX sessions are already working. Wait for one to finish, or raise the limit with:  cathouse frontdesk"; return 1; }
-    halt "$pick" || return 1
-    note "stopped $pick to make room"
-  done
-}
+def load_settings():
+    """Settings from the env file. CATHOUSE_* can be overridden by the environment; access to models can't, or one's key could reach the other's address."""
+    global T3_HOME
+    path = Path(env.get("CATHOUSE_ENV") or HOME + "/.config/cathouse/env")
+    try:
+        lines = path.read_text(errors="surrogateescape").split("\n")
+    except OSError:
+        lines = []
+    saved = dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+    T3_HOME = env.get("CATHOUSE_T3_HOME") or saved.get("CATHOUSE_T3_HOME") or T3_HOME
+    if any(re.match(r"ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$", key) for key in saved) or os.path.exists(T3_HOME + "/claude/.credentials.json"):
+        for key in list(env):
+            if re.match(r"ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$|CLAUDE_CODE_USE_", key) and not key.endswith("_MODEL"):
+                del env[key]
+    for key, value in saved.items():
+        if not key.startswith("CATHOUSE_") or not env.get(key):
+            env[key] = value
+    # Many gateways on your own computer need no key, but agents insist on sending one.
+    if env.get("ANTHROPIC_BASE_URL") and not env.get("ANTHROPIC_AUTH_TOKEN") and not env.get("ANTHROPIC_API_KEY"):
+        env["ANTHROPIC_AUTH_TOKEN"] = "none"
+    if env.get("CATHOUSE_CODEX_URL") and not env.get("CATHOUSE_CODEX_KEY"):
+        env["CATHOUSE_CODEX_KEY"] = "none"
+    env["CLAUDE_CONFIG_DIR"] = T3_HOME + "/claude"   # never the caller's own, or history would move with it
 
-FULL="the storage for containers is full. Remove sessions you don't need, here or with:  cathouse frontdesk"
-storage_full() {
-  local pool; pool=$(incus list '^cathouse-base$' -f json </dev/null | jq -r '.[0].expanded_devices.root.pool')
-  incus query "/1.0/storage-pools/$pool/resources" </dev/null | jq -e '.space | .total - .used < ([.total / 20, 1073741824] | min)' >/dev/null   # btrfs runs out a little before it says so
-}
 
-ending() { ! pgrep -u "$(id -u)" -f "^incus exec $1 " >/dev/null || note "this stops what was running in it"; }   # container
-failed() { ! storage_full || set -- "$FULL"; die "$1"; }   # what went wrong, unless full storage explains it
+def number(name, default):
+    value = env.get(name, str(default))
+    if re.fullmatch(r"[0-9]{1,9}", value):
+        return int(value)
+    note(f"the setting {name} isn't a number, so {default} is used")   # someone may have edited the file by hand
+    return default
 
-# Without its DNS service a container looks healthy but reaches nothing. That's also how Linux's limit on file watchers shows up.
-networked() { # container
-  incus exec "$1" -- sh -c 'for i in $(seq 100); do resolvectl dns 2>/dev/null | grep -qE "^Link.*\): *[0-9a-f]" && exit 0; sleep 0.1; done; exit 1' </dev/null >/dev/null 2>&1 && return 0
-  if [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ]; then
-    halt "$1"; die "Linux's limit on file watchers is too low to run this many containers. Run the installer again to raise it."; return 1
-  fi
-  ! storage_full || { halt "$1"; die "$FULL"; return 1; }
-  note "$1 has no network yet"
-}
 
-start() { # thread-id cwd
-  local n cwd; n=$(name_of "$1"); cwd=$(folder "$2") || return 1
-  (
-    [ -n "${refreshing:-}" ] || { exec 7>"$RUN/$n.refresh"; flock -s 7; }   # wait for a fresh container that's on its way
-    exec 9>"$RUN/$n.lock"; flock 9
-    mkdir -p "$RUN/$n" && touch "$RUN/$n/used" || exit 1
-    old=${n/cathouse-/cathouse-old-}
-    exists=$(status_of "$n") || { die "couldn't look this session up in Incus. Try again."; exit 1; }
-    if [ -z "${refreshing:-}" ] && [ -n "$(status_of "$old")" ]; then   # getting a fresh one was interrupted
-      if [ "$(incus config get "$old" user.cathouse.replaced </dev/null)" = true ]; then
-        q delete -f "$old"
-      else
-        [ -z "$exists" ] || q delete -f "$n"
-        q rename "$old" "$n" || exit 1; exists=yes
-      fi
-    fi
-    made=
-    if [ -z "$exists" ]; then
-      made=1
-      copy_base "$n" "$1" "$cwd" || {
-        [ -n "$(incus snapshot list cathouse-base -c n -f csv </dev/null 2>/dev/null)" ] || { die "setup didn't finish. Run the cathouse installer again."; exit 1; }
-        failed "couldn't make a container for this session."; exit 1; }
-      equip "$n" && sync_mounts "$n" "$cwd" && sync_gateways "$n" || { ! storage_full || die "$FULL"; q delete -f "$n" 2>/dev/null; exit 1; }
-    else
-      # Claude and Codex get different folders from Pi and OpenCode, so they can't use one container at the same time.
-      was=$(incus config get "$n" user.cathouse.profile </dev/null)
-      if [ -n "${profile:-}" ] && [ "${was:-plan}" != "$profile" ] && pgrep -u "$(id -u)" -f "^incus exec $n " >/dev/null; then
-        die "another agent is still running in this session. Wait for it to finish, or give each agent its own Git worktree."; exit 1
-      fi
-      # A session keeps its folder. Only T3 Code moves a chat to another worktree, or somebody a project to another place.
-      scope=$(incus config get "$n" user.cathouse.scope </dev/null) || exit 1; moved=
-      line=$(incus config get "$n" user.cathouse.lineage </dev/null)
-      if [ -n "$line" ] && [ -d "$scope" ] && [ "$(stat -c %d:%i "$scope")" != "${line%% *}" ]; then moved=1; fi   # another folder under its old name
-      if [ ! -d "$scope" ]; then moved=1; elif [[ $cwd/ != "$scope"/* ]]; then
-        [ "${T3CODE_THREAD_ID:-}" = "$1" ] || { die "the session $1 belongs to ${scope/#"$HOME"/\~}. Leave out the name to use this folder's own:  cathouse warmup <folder>"; exit 1; }
-        moved=1
-      fi
-      [ "${T3CODE_THREAD_ID:-}" != "$1" ] || [ "$(incus config get "$n" user.cathouse.chat </dev/null)" = true ] || q config set "$n" user.cathouse.chat=true || exit 1
-      if [ -n "$moved" ] && [ "$exists" = RUNNING ]; then
-        [[ $cwd/ == "$scope"/* ]] && [ -d "$scope" ] || scope=$(scope_of "$cwd")
-        exec 8>"$RUN/start.lock"; flock 8; alone "$n" "$scope" || exit 1
-      fi
-      sync_mounts "$n" "$cwd" && sync_gateways "$n" || exit 1
-      exec 8>&-
-    fi
-    if [ -n "${OPENCODE_PASSWORD:-}" ] && [ "${profile:-}" = api ] && ! devices_of "$n" | grep -x ocapi >/dev/null; then
-      q config device add "$n" ocapi proxy listen="unix:$RUN/$n.sock" connect=tcp:127.0.0.1:49491 uid="$(id -u)" mode=0600 || exit 1
-    fi
-    if [ "$(status_of "$n")" != RUNNING ]; then
-      exec 8>"$RUN/start.lock"; flock 8
-      [ "${T3CODE_THREAD_ID:-}" != "$1" ] || q config set "$n" user.cathouse.chat=true || exit 1
-      alone "$n" "$(incus config get "$n" user.cathouse.scope </dev/null)" && make_room || { [ -z "$made" ] || q delete -f "$n"; exit 1; }
-      why=$(q start "$n" 2>&1) || { sleep 3; why=$(q start "$n" 2>&1); } || {
-        q stop -f "$n" 2>/dev/null; storage_full || echo "$why" >&2
-        failed "this session's container couldn't start. A fresh one may help:  cathouse freshenup $n"; exit 1; }   # Incus may still be starting after a reboot
-      networked "$n" || exit 1
-    fi
-    own_home "$n"; identify "$n" "$cwd" || true
-  ) || return 1
-  echo "$n"
-}
+load_settings()
+DB = T3_HOME + "/userdata/statev2.sqlite"
+T3_PORT = env.get("CATHOUSE_T3_PORT") or "3780"
+RUN = Path(env.get("XDG_RUNTIME_DIR") or f"/run/user/{UID}") / "cathouse"
+MAC = None   # the Mac's own home folder, when this runs in its Docker container
+if os.path.exists("/etc/cathouse-mac"):
+    MAC = Path("/etc/cathouse-mac").read_text().strip() or "/Users/" + Path(HOME).name
+CLAUDE = env.get("CATHOUSE_REAL_CLAUDE") or str(BIN / "claude-real")
+CODEX = BIN / "codex-real"
+BASE = env.get("CATHOUSE_BASE") or ("cathouse-base/codex" if os.access(CODEX, os.X_OK) else "cathouse-base/ready")
+GRACE = number("CATHOUSE_ARCHIVE_GRACE", 60)   # seconds; archiving a chat can be undone
+IDLE = number("CATHOUSE_IDLE", 1800)           # seconds without activity before a container is stopped
+MAX = number("CATHOUSE_MAX_RUNNING", 3)        # containers running at once
+SESSION = r"cathouse-[0-9a-f]{12}"
+os.umask(0o077)
+RUN.mkdir(parents=True, exist_ok=True)
 
-run_in() { # thread-id cwd cmd...
-  local n cwd=$2 f kv tty=-T profile=
-  case ${3##*/} in pi|opencode) profile=api ;; codex|claude) profile=plan ;; esac
-  n=$(start "$1" "$2") || exit 1; shift 2
-  # Settings go through a private file, because command-line arguments are visible to other users.
-  export CATHOUSE_T3_HOME="$T3_HOME" CODEX_HOME="$T3_HOME/codex"   # where history lives, whoever starts the agent
-  if [ "${profile:-$(incus config get "$n" user.cathouse.profile </dev/null)}" = api ]; then
-    [ ! -x "$BIN/pi-real" ] || export CATHOUSE_PI_ENTRY="$(readlink -f "$BIN/pi-real")"
-    unset CLAUDE_CODE_OAUTH_TOKEN CODEX_HOME CLAUDE_CONFIG_DIR
-  fi
-  f=$(mktemp "$RUN/$n/env.XXXXXX")
-  while IFS= read -r -d '' kv; do
-    case $kv in
-      CODEX_HOME=*|CODEX_INTERNAL_ORIGINATOR_OVERRIDE=*|CATHOUSE_CODEX_KEY=*|CATHOUSE_CODEX_URL=*|CATHOUSE_PI_ENTRY=*|CATHOUSE_T3_HOME=*|T3_PI_*=*|T3_MCP_*=*|OPENCODE_PASSWORD=*|OPENCODE_CONFIG_CONTENT=*|ANTHROPIC_*|CLAUDE_*|CLAUDECODE=*|T3CODE_THREAD_ID=*|T3CODE_PROJECT_ROOT=*|T3CODE_WORKTREE_PATH=*|MCP_*|DISABLE_*|ENABLE_*|MAX_*|LANG=*|TERM=*|COLORTERM=*)
-        printf 'export %s=%q\n' "${kv%%=*}" "${kv#*=}" >>"$f" ;;
-    esac
-  done < <(env -0)
-  [ ! -t 0 ] || [ ! -t 1 ] || tty=-t   # not when output is saved or piped, as a terminal changes it
-  exec incus exec "$n" "$tty" --env HOME="$HOME" --env USER="$(id -un)" --env SHELL=/bin/bash \
-    -- setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups /bin/bash -c '. "$1"; rm -f "$1"; cd "$2" || exit 1; shift 2; exec "$@"' \
-    cathouse "/var/lib/cathouse/${f##*/}" "$cwd" "$@"
-}
 
-clean() {
-  local n tid running all; all=$(rooms '[.name, (.status | ascii_upcase), .config["user.cathouse.thread"]]') || return 1
-  [ ! -e "$DB" ] || sqlite3 -readonly -cmd '.timeout 2000' "$DB" 'select count(*) from orchestration_v2_projection_threads' >/dev/null || { die "cannot read T3 Code's database, nothing changed"; return 1; }
-  while IFS=$'\t' read -r n running tid; do
-    [ -n "$tid" ] || continue
-    [ "$running" = RUNNING ] || [[ -e $DB && $tid != folder:* ]] || continue   # nothing to do, and this runs every minute
-    (
-      exec 9>"$RUN/$n.lock"; flock -n 9 || exit 0   # in use right now
-      if [ "$running" != RUNNING ]; then
-        [ -n "$(sqlite3 -readonly -cmd '.timeout 2000' "$DB" "select 1 from orchestration_v2_projection_threads where thread_id='${tid//\'/\'\'}'
-          and (deleted_at is not null or strftime('%s','now')-strftime('%s',archived_at) >= $GRACE)")" ] || exit 0
-      fi
-      state=$(chat_state "$n" "$tid") || exit 0
-      read -r archived deleted idle busy <<<"$state"
-      if [ "$deleted" = 1 ] || [ "$archived" -ge "$GRACE" ]; then
-        q delete -f "$n" && rm -rf "${RUN:?}/$n" "$RUN/$n.seen" && echo "$n: removed"
-      elif [ "$running" = RUNNING ] && [ "$busy" = 0 ] && [ "$idle" -ge "$IDLE" ]; then
-        halt "$n" && echo "$n: stopped, idle for ${idle}s"
-      elif [ "$running" = RUNNING ] && [[ $tid != folder:* ]]; then
-        # T3 Code can recreate a worktree while its agent is still running.
-        cwd=$(incus config get "$n" user.cathouse.cwd </dev/null)
-        [ ! -d "$cwd" ] || [ "$(stat -c %d:%i "$cwd")" = "$(cat "$RUN/$n.seen" 2>/dev/null)" ] || sync_mounts "$n" "$cwd" 2>/dev/null   # it may just be stopping
-      fi
-    ) || true
-  done <<<"$all"
-}
+# ---- Incus
 
-folder_of() { # session -> the project folder it was started with
-  local cwd; cwd=$(incus config get "$(name_of "$1")" user.cathouse.cwd </dev/null) || return 1
-  [ -d "$cwd" ] || { die "can't find this session's project folder"; return 1; }
-  echo "$cwd"
-}
-run_on() { # folder [cmd...]; a folder always gets the same container, so its own checkout is safe to use
-  local cwd; cwd=$(folder "$1") || return 1; shift
-  case ${1:-} in claude|codex|pi|opencode)
-    [ -x "$BIN/$1-real" ] || { die "$1 wasn't here when cathouse was set up. Install it, then run the cathouse installer again."; return 1; } ;; esac
-  export CATHOUSE_ALLOW_SHARED=1
-  [ $# -gt 0 ] || set -- /bin/bash
-  run_in "folder:$cwd" "$cwd" "$@"
-}
-refresh() { # container; keeps the old one until the new one is running
-  local n=$1 old=${1/cathouse-/cathouse-old-} cwd tid keep profile was
-  cwd=$(folder_of "$n") && tid=$(thread_of "$n") && keep=$(incus config get "$n" user.cathouse.keep </dev/null) || return 1
-  profile=$(incus config get "$n" user.cathouse.profile </dev/null); was=$(status_of "$n")
-  exec 7>"$RUN/$n.refresh"; flock 7
-  [ -z "$(status_of "$old")" ] || q delete -f "$old"   # left by one that was interrupted
-  halt "$n" && q rename "$n" "$old" || return 1
-  if refreshing=1 start "$tid" "$cwd"; then
-    [ "$keep" != true ] || q config set "$n" user.cathouse.keep=true
-    q config set "$old" user.cathouse.replaced=true; q delete -f "$old"
-  else
-    q delete -f "$n" 2>/dev/null || true
-    q rename "$old" "$n"; [ "$was" != RUNNING ] || q start "$n"
-    die "couldn't start a fresh container, so the old one was kept."
-  fi
-}
-lineup() {
-  local n state mem cwd f ports all
-  all=$(rooms '[.name, (.status | ascii_downcase) + (if .config["user.cathouse.keep"] == "true" then ", kept on" else "" end),
-    (.state.memory.usage // 0 | if . > 0 then "\(. / 1048576 | floor)MiB" else "-" end), .config["user.cathouse.cwd"] // "-"]') || return 1
-  { echo "SESSION|STATE|MEMORY|DEV SERVERS|PROJECT"
-    while IFS=$'\t' read -r n state mem cwd; do
-      [ -n "$n" ] || continue
-      if [[ $cwd == "$T3_HOME"/worktrees/* ]]; then cwd=${cwd#"$T3_HOME/worktrees/"}; cwd=${cwd%-????????????????}; fi
-      cwd=${cwd/#"$HOME"/\~}
-      ports=; [[ $state != running* ]] || for f in "$RUN/ports/$n-"*.at; do [ ! -e "$f" ] || ports+="${ports:+ }localhost:$(<"$f")"; done
-      echo "$n|$state|$mem|${ports:--}|$cwd"
-    done <<<"$all"
-  } | LC_ALL=C.UTF-8 column -t -s '|'
-}
-thread_of() { incus config get "$(name_of "$1")" user.cathouse.thread </dev/null; }
-folder() { # path -> its full path, if it can be shared
-  local path why
-  [ -d "$1" ] && path=$(realpath -e "$1") || { die "there's no folder at $1${MAC:+. On a Mac, only folders inside your home folder can be used}"; return 1; }
-  why=$(private "$path"); [ -z "$why" ] || { die "$why"; return 1; }
-  echo "$path"
-}
-session() { # what someone typed -> container name, if there is one
-  local n
-  [ -n "$1" ] || { die "which session? Give its project folder, or its name from:  cathouse lineup"; return 1; }
-  n=$(name_of "folder:$(realpath -m "$1")")   # even if that folder is gone
-  [ -n "$(status_of "$n")" ] || n=$(name_of "$1")
-  [ -z "$(status_of "$n")" ] || { echo "$n"; return; }
-  die "there's no session for $1. See them with:  cathouse lineup"
-}
+def incus(*args, timeout=180):
+    """Run it and return its output, or raise. Waits its turn if something else, such as cathouse-ports, is changing the same container."""
+    for _ in range(40):
+        try:
+            done = subprocess.run(["incus", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise IncusError("Incus isn't answering. Try again, or restart it with:  sudo systemctl restart incus")
+        if not done.returncode:
+            return done.stdout
+        if "ETag doesn't match" not in done.stderr and "is busy running" not in done.stderr:
+            break
+        time.sleep(0.25)
+    raise IncusError(done.stderr.strip().removeprefix("Error: ") or "Incus failed without saying why")
 
-case ${1:-} in name|"") ;; *) incus query /1.0 </dev/null >/dev/null 2>&1 || { die "can't reach Incus. Run the installer again to repair it, or try:  sudo systemctl start incus"; exit 1; } ;; esac
-case ${1:-} in
-  run|entertain) shift; [ $# -gt 0 ] || bad "which folder?"; run_on "$@" ;;
-  ls|lineup) lineup ;;
-  start|warmup)
-    [ -n "${2:-}" ] || bad "which project folder?"
-    if [ -n "${3:-}" ]; then start "$2" "$3"
-    elif [ -d "$2" ]; then cwd=$(folder "$2"); CATHOUSE_ALLOW_SHARED=1 start "folder:$cwd" "$cwd"   # the one entertain uses
-    else
-      n=$(session "$2") || { echo "  To make one, give its project folder:  cathouse warmup <folder>" >&2; exit 1; }
-      cwd=$(folder_of "$n"); start "$(thread_of "$n")" "$cwd"
-    fi ;;
-  shell|visit) n=$(session "${2:-}"); cwd=$(folder_of "$n"); tid=$(thread_of "$n"); run_in "$tid" "$cwd" /bin/bash ;;
-  keep|overnight)
-    case ${3:-on} in on) on=true ;; off) on=false ;; *) bad "that's either on or off." ;; esac
-    n=$(session "${2:-}"); q config set "$n" user.cathouse.keep="$on" ;;
-  stop|lightsout) n=$(session "${2:-}"); halt "$n" ;;
-  fresh|freshenup) n=$(session "${2:-}"); ending "$n"; refresh "$n" ;;
-  rm|checkout) n=$(session "${2:-}"); ending "$n"; exec 9>"$RUN/$n.lock"; flock 9; q delete -f "$n"; rm -rf "${RUN:?}/$n" "$RUN/$n.seen" ;;
-  clean|housekeeping) clean ;;
-  name) [ -n "${2:-}" ] || bad "which session?"; name_of "$2"; echo ;;
-  exec) shift; [ $# -gt 2 ] || bad "exec needs a session, a folder and a command."; run_in "$@" ;;
-  "") usage >&2; exit 2 ;;
-  *) echo "cathouse: there's no command called $1. Here's the menu:" >&2; usage | sed 1d >&2; exit 2 ;;
-esac
+
+class Room:
+    """One container, as Incus described it a moment ago."""
+    def __init__(self, data):
+        self.name, self.status = data["name"], data["status"].lower()
+        self.devices, self.all_devices = data.get("devices") or {}, data.get("expanded_devices") or {}
+        self.memory = ((data.get("state") or {}).get("memory") or {}).get("usage") or 0
+        config = data.get("config") or {}
+        self.uuid = config.get("volatile.uuid", "")
+        self.about = {key.removeprefix("user.cathouse."): value for key, value in config.items() if key.startswith("user.cathouse.")}
+        self.thread = self.about.get("thread", "")
+        self.running = self.status == "running"
+
+    def remember(self, **about):
+        changed = {key: value for key, value in about.items() if self.about.get(key, "") != value}
+        if changed:
+            incus("config", "set", self.name, *(f"user.cathouse.{key}={value}" for key, value in changed.items()))
+            self.about.update(changed)
+
+    def attach(self, device, kind, **options):
+        incus("config", "device", "add", self.name, device, kind, *(f"{key}={value}" for key, value in options.items()))
+        self.devices[device] = {"type": kind, **options}
+
+    def detach(self, device):
+        incus("config", "device", "remove", self.name, device)
+        self.devices.pop(device, None)
+
+
+def rooms(pattern=SESSION, running=False):
+    """No answer is never taken for "there are none"."""
+    try:
+        return [Room(data) for data in json.loads(incus("list", f"^{pattern}$", *(["status=running"] if running else []), "-f", "json", timeout=60))]
+    except IncusError as error:
+        raise IncusError(f"couldn't get the list of sessions: {error}")
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise IncusError("couldn't get the list of sessions from Incus. Try again.")
+
+
+def look(name):
+    return next((room for room in rooms(re.escape(name)) if room.name == name), None)
+
+
+def inside(name, script, *args, timeout=60):   # as root
+    incus("exec", name, "--", "sh", "-c", script, "sh", *args, timeout=timeout)
+
+
+def halt(room):   # asks nicely first
+    if room.status == "stopped":
+        return
+    for how in (("--timeout", "15"), ("-f",)):
+        try:
+            incus("stop", room.name, *how)
+            break
+        except IncusError:
+            now = look(room.name)
+            if not now or now.status == "stopped":
+                break
+            if how == ("-f",):
+                raise
+    room.status, room.running = "stopped", False
+
+
+def storage_full():
+    try:
+        pool = look("cathouse-base").all_devices["root"]["pool"]
+        space = json.loads(incus("query", f"/1.0/storage-pools/{pool}/resources"))["space"]
+        return space["total"] - space["used"] < min(space["total"] / 20, 2**30)   # btrfs runs out a little before it says so
+    except (Failure, AttributeError, KeyError, ValueError, TypeError):
+        return False
+
+
+def failed(text, error=None):
+    """What went wrong, unless full storage explains it."""
+    if storage_full():
+        return Failure(FULL)
+    if error:
+        print(f"Incus: {error}", file=sys.stderr)
+    return Failure(text)
+
+
+# ---- Locks. Always in this order: a session's freshenup, the session, starting anything. Others' sessions only without waiting.
+
+@contextlib.contextmanager
+def locked(*names, shared=False, wait=True):
+    """Yields whether it got them all, which is certain when waiting."""
+    held = []
+    try:
+        for name in names:
+            handle = os.open(RUN / name, os.O_RDWR | os.O_CREAT, 0o600)
+            held.append(handle)
+            how = fcntl.LOCK_SH if shared or name.endswith(".refresh") and len(names) > 1 else fcntl.LOCK_EX
+            try:
+                fcntl.flock(handle, how if wait else how | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+        yield True
+    finally:
+        for handle in held:
+            os.close(handle)
+
+
+def hold(name, wait=True):
+    """One thing at a time in a session, and nothing while it's getting a fresh container."""
+    return locked(name + ".refresh", name + ".lock", wait=wait)
+
+
+def expected(room):
+    """The front desk says which container it means, as another may have taken its place."""
+    if env.get("CATHOUSE_EXPECT") and room.uuid != env["CATHOUSE_EXPECT"]:
+        raise Failure("that session got a fresh container in the meantime. Check it, then try again.")
+
+
+# ---- What a session can see
+
+def private(path):
+    """Why a folder can't be shared, if it can't."""
+    within = lambda inner, outer: (inner + "/").startswith(outer.rstrip("/") + "/")
+    for home in filter(None, (HOME, MAC)):
+        if within(home, path):
+            return "that would share your whole home folder, with everything in it. Choose a project folder inside it."
+    if any(within(path, T3_HOME + "/" + own) and path != T3_HOME + "/" + own for own in ("worktrees", "scratch")):   # a chat's own; the second kind has no project
+        return None
+    if any(within(path, own) or within(own, path) for own in (T3_HOME, HOME + "/.config/cathouse")):
+        return "that folder holds cathouse's saved keys and every session's history. Choose a project folder."
+    if any(within(path, place) and path != place for place in (HOME, MAC or HOME, "/var/www", "/usr/src", "/usr/local/src")):
+        return None
+    top = path.split("/")[1]
+    if re.fullmatch(r"tmp|run|dev|etc|usr|var|boot|root|proc|sys|bin|sbin|lib.*", top):   # this would put the computer's own under the container's system
+        return f"folders in /{top} can't be shared, because each container has its own. Use one elsewhere."
+
+
+def folder(path):
+    """Its full path, if it can be shared."""
+    if not os.path.isdir(path):
+        raise Failure(f"there's no folder at {path}" + (". On a Mac, only folders inside your home folder can be used" if MAC else ""))
+    full = as_named(os.path.realpath(path))
+    if why := private(full):
+        raise Failure(why)
+    return full
+
+
+def as_named(path):
+    """On a Mac, ~/CODE and ~/code are the same folder. Uses the name it really has, so it gets one session."""
+    if not MAC or not path.startswith(MAC + "/"):
+        return path
+    named = MAC
+    for part in path[len(MAC) + 1:].split("/"):
+        with contextlib.suppress(OSError):
+            names = os.listdir(named)
+            part = part if part in names else next((name for name in names if name.casefold() == part.casefold()), part)
+        named += "/" + part
+    return named
+
+
+def git(cwd, *args, **more):
+    done = subprocess.run(["git", "-C", cwd, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", env={**env, **more})
+    return done.stdout.strip() if not done.returncode else ""
+
+
+def scope_of(cwd):
+    """The whole repository a folder is in, unless that takes in something private. Decided when a session is made, and
+    never widened later, for example because someone turned a folder above it into a repository."""
+    top = git(cwd, "rev-parse", "--show-toplevel")
+    return top if top and not private(top) else cwd
+
+
+def identity(path):
+    about = os.stat(path)
+    return f"{about.st_dev}:{about.st_ino}"
+
+
+def lineage(path):
+    """A folder and each one it's in. They can be renamed while a session has them open."""
+    return [identity(p) for p in (path, *map(str, Path(path).parents)) if p != "/"]
+
+
+def nearby(path, wanted):
+    """Whether a folder with that identity is now somewhere inside this one."""
+    inode = int(wanted.split(":")[1])
+    for top, dirs, _ in os.walk(path):
+        for name in dirs:
+            with contextlib.suppress(OSError):
+                about = os.stat(os.path.join(top, name), follow_symlinks=False)
+                if about.st_ino == inode and f"{about.st_dev}:{inode}" == wanted:
+                    return True
+    return False
+
+
+def alone(room, scope):
+    """Two sessions never have the same files open, such as a project and a worktree inside it. Only T3 Code's chats may, as it does that on purpose."""
+    mine = lineage(scope)
+    for other in rooms(running=True):
+        if other.name == room.name or room.about.get("chat") == other.about.get("chat") == "true":
+            continue
+        path = (other.devices.get("work") or {}).get("path", "")
+        theirs = other.about.get("lineage", "").split()
+        same = path and (path + "/").startswith(scope + "/") or path and (scope + "/").startswith(path + "/")
+        same = same or theirs and (theirs[0] in mine or mine[0] in theirs)
+        if not same and theirs and not (os.path.isdir(path) and identity(path) == theirs[0]):
+            same = nearby(scope, theirs[0])   # it isn't where it was
+        if same:
+            raise Failure(f"another session is already open on these files, in {tidy(path)}. Stop it with  cathouse lightsout {other.name}  "
+                          "or use a Git worktree beside the project, not inside it.")
+
+
+def tidy(path):
+    home = next((home for home in (MAC, HOME) if home and (path + "/").startswith(home + "/")), None)
+    return "~" + path[len(home):] if home else path
+
+
+def worktrees_in(scope):
+    """Folders whose repository is elsewhere. Looks deep, but not in dependencies, and not forever."""
+    looked = 0
+    for top, dirs, files in os.walk(scope):
+        looked += 1
+        if ".git" in files:
+            yield top
+        dirs[:] = [name for name in dirs if name not in (".git", "node_modules", ".venv", "venv", "target", "__pycache__", ".cache")]
+        if looked > 5000 or top.count("/") - scope.count("/") >= 7:
+            dirs.clear()
+
+
+def mounts_for(room, scope, profile):
+    """What's shared: device, folder or file here, path in the container, whether it's read-only."""
+    result = [("work", scope, scope, False), ("gitcli", BIN.parent / "shell/git", "/usr/local/bin/git", True)]
+    # A worktree's repository is elsewhere, and Git needs that too.
+    seen = [scope]
+    for place in worktrees_in(scope):
+        common = git(place, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if common and not private(common) and not any((common + "/").startswith(place + "/") for place in seen):
+            result.append((f"git{len(seen) - 1}", common, common, False))
+            seen.append(common)
+
+    def shared(*parts):
+        path = os.path.join(T3_HOME, *parts)
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        return path
+
+    attachments = shared("userdata", "attachments")
+    result.append(("attach", attachments, attachments, False))
+    if profile == "api":   # a Pi or OpenCode session never gets Claude's or Codex's sign-in folders
+        if os.access(BIN / "pi-real", os.X_OK):
+            package = os.path.realpath(BIN / "pi-package")
+            result += [("pi", shared("pi"), T3_HOME + "/pi", False), ("picli", BIN / "agent", "/usr/local/bin/pi", True),
+                       ("pipkg", package, package, True), ("pinode", os.path.realpath(BIN / "pi-node"), "/usr/local/bin/node", True)]
+        if os.access(BIN / "opencode-real", os.X_OK):
+            # Only OpenCode's own folders, in their usual places. Anything else an agent installs stays in the container.
+            for kind, source, place in (("data", shared("opencode", "data", "opencode"), ".local/share"), ("config", shared("opencode", "config", "opencode"), ".config"),
+                                        ("state", shared("opencode", "state", room.name, "opencode"), ".local/state")):
+                result.append((f"opencode{kind}", source, f"{HOME}/{place}/opencode", False))
+            result += [("opencodecli", BIN / "agent", "/usr/local/bin/opencode", True),
+                       ("opencodereal", os.path.realpath(BIN / "opencode-real"), "/usr/local/bin/opencode-real", True)]
+        return result
+    result.append(("claude", shared("claude"), T3_HOME + "/claude", False))
+    if os.access(CODEX, os.X_OK):
+        result += [("codex", shared("codex"), T3_HOME + "/codex", False), ("codexcli", BIN.parent / "shell/codex", "/usr/local/bin/codex", True),
+                   ("codexpkg", os.path.realpath(CODEX).removesuffix("/bin/codex"), "/usr/local/codex", True)]   # with the helpers beside it
+    if os.access(CLAUDE, os.X_OK):
+        result.append(("cli", os.path.realpath(CLAUDE), "/usr/local/bin/claude", True))
+    return result
+
+
+def from_mac(path):   # folders shared from a Mac already belong to whoever opens them, and can't be shifted
+    return subprocess.run(["stat", "-f", "-c", "%T", path], capture_output=True, text=True).stdout.startswith("fuse")
+
+
+def sync_mounts(room, cwd, scope, profile):
+    """Attaches folders, and re-attaches any that moved or were replaced. Leaves the rest alone, as agents may be working in them."""
+    wanted = mounts_for(room, scope, profile) + [("env", RUN / room.name, "/var/lib/cathouse", False)]
+    known = dict(item.split("=", 1) for item in room.about.get("mounts", "").split() if "=" in item)
+    now, moved = {}, []
+    for device, source, path, readonly in wanted:
+        source = str(source)
+        now[device] = hashlib.sha256(f"{source} {path} {readonly} {identity(source)}".encode()).hexdigest()[:12]
+        current = room.devices.get(device)
+        if current:
+            hidden = any((path + "/").startswith(place + "/") for place in moved)   # under one that was just re-attached
+            if not hidden and known.get(device) == now[device] and (current.get("source"), current.get("path")) == (source, path):
+                continue
+            room.detach(device)
+        room.attach(device, "disk", source=source, path=path, readonly=str(readonly).lower(), shift=str(not from_mac(source)).lower())
+        moved.append(path)
+    for device in list(room.devices):
+        if device not in now and re.fullmatch(r"trees|work|git.*|claude|attach|cli|codex.*|pi.*|opencode.*|env", device):
+            room.detach(device)
+            moved.append(device)
+    if moved:
+        (RUN / f"{room.name}.mounted").touch()
+    room.remember(mounts=" ".join(f"{device}={value}" for device, value in now.items()), cwd=cwd, scope=scope, profile=profile, lineage=" ".join(lineage(scope)))
+    (RUN / f"{room.name}.seen").write_text(identity(cwd))   # lets cleanup tell cheaply whether the folder was replaced
+
+
+def own_home(room):
+    """To share a folder inside the home folder, Incus makes the ones above it, as root. Gives those to the agent."""
+    flag = RUN / f"{room.name}.mounted"
+    if flag.exists():
+        above = {str(parent) for device in room.devices.values() if device["type"] == "disk" for parent in Path(device["path"]).parents if str(parent).startswith(HOME + "/")}
+        inside(room.name, 'owner=$1; shift; for p; do mountpoint -q "$p" || [ "$(stat -c %u "$p")" != 0 ] || chown "$owner" "$p"; done', f"{UID}:{GID}", *sorted(above))
+        flag.unlink(missing_ok=True)
+
+
+def identify(room, cwd):
+    """Agents commit as you. This is Git's lowest priority, so a repository's own settings still win."""
+    more = {"GIT_CONFIG_GLOBAL": MAC + "/.gitconfig"} if MAC else {}
+    name, email = git(cwd, "config", "user.name", **more), git(cwd, "config", "user.email", **more)
+    if room.about.get("git") != f"{name} <{email}>":
+        inside(room.name, 'git config --system gc.worktreePruneExpire never; for key in name email; do '
+                          'if [ -n "$1" ]; then git config --system "user.$key" "$1"; else git config --system --unset-all "user.$key" || [ $? = 5 ]; fi || exit 1; shift; done', name, email)
+        room.remember(git=f"{name} <{email}>")
+
+
+def answers(host, port):
+    try:
+        socket.create_connection((host, port), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
+def sync_gateways(room):
+    """A gateway at localhost is this computer's, not the container's, so its port is passed through."""
+    wanted = {}
+    for url in (env.get("ANTHROPIC_BASE_URL", ""), env.get("CATHOUSE_CODEX_URL", "")):
+        if not (match := re.match(r"(https?)://(localhost|127\.0\.0\.1|\[::1\])(?::([0-9]+))?(?:/|$)", url)):
+            continue
+        port = int(match[3] or (443 if match[1] == "https" else 80))
+        listen = to = "[::1]" if match[2] == "[::1]" else "127.0.0.1"
+        if match[2] == "localhost" and not answers("127.0.0.1", port) and answers("::1", port):
+            to = "[::1]"
+        if MAC:   # inside Docker there, the computer is host.docker.internal
+            try:
+                to = socket.getaddrinfo("host.docker.internal", port, socket.AF_INET)[0][4][0]
+            except OSError:
+                raise Failure("Docker doesn't say how to reach this Mac, which your gateway at localhost needs. Restart Docker and try again.")
+        wanted[f"gateway{port}" + ("v6" if listen == "[::1]" else "")] = dict(bind="instance", listen=f"tcp:{listen}:{port}", connect=f"tcp:{to}:{port}")
+    for device in [name for name in room.devices if name.startswith("gateway")]:
+        if device not in wanted or any(room.devices[device].get(key) != value for key, value in wanted[device].items()):
+            room.detach(device)
+    for device, options in wanted.items():
+        if device not in room.devices:
+            room.attach(device, "proxy", **options)
+
+
+# ---- T3 Code's database, which is only ever read
+
+def chat(thread):
+    """What T3 Code knows about a chat, or None. Raises if it can't be read, which is not the same."""
+    if not os.path.exists(DB):
+        return None
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=2)) as db:
+            row = db.execute("""select strftime('%s','now') - strftime('%s', archived_at), deleted_at is not null, strftime('%s','now') - strftime('%s', updated_at),
+                exists(select 1 from orchestration_v2_projection_runs r where r.thread_id = t.thread_id and r.completed_at is null), payload_json,
+                (select workspace_root from projection_projects p where p.project_id = json_extract(t.payload_json, '$.projectId'))
+                from orchestration_v2_projection_threads t where thread_id = ?""", (thread,)).fetchone()
+    except sqlite3.Error:
+        raise Failure("can't read T3 Code's database, so nothing was changed")
+    return row and dict(archived=row[0], deleted=bool(row[1]), idle=row[2] or 0, busy=bool(row[3]), about=json.loads(row[4] or "{}"), project=row[5] or "")
+
+
+def commands(name):
+    """What was started through cathouse and is still running in a session, as argument lists."""
+    found = []
+    for process in Path("/proc").glob("[0-9]*"):
+        with contextlib.suppress(OSError):
+            args = (process / "cmdline").read_bytes().split(b"\0")
+            if len(args) > 3 and args[0].rpartition(b"/")[2] == b"incus" and args[1:3] == [b"exec", name.encode()] and process.stat().st_uid == UID:
+                found.append(args)
+    return found
+
+
+def activity(room):
+    """How long it has been idle in seconds, or None while it's busy; and what T3 Code knows about it."""
+    used = RUN / room.name / "used"
+    known, running = chat(room.thread), commands(room.name)
+    if running and not known:
+        with contextlib.suppress(OSError):
+            used.touch()
+    quiet = time.time() - used.stat().st_mtime if used.exists() else 0
+    busy = known["busy"] if known else bool(running)
+    if busy or any(b"-t" in args[3:5] for args in running) or room.about.get("keep") == "true":   # working, an open terminal, or kept on
+        return None, known
+    return min(quiet, known["idle"]) if known and used.exists() else known["idle"] if known else quiet, known
+
+
+# ---- Sessions
+
+def name_of(session):
+    return session if re.fullmatch(SESSION, session) else "cathouse-" + hashlib.sha256(session.encode()).hexdigest()[:12]
+
+
+def make_room(own):
+    """Stops the longest-idle session if the limit is reached."""
+    if env.get("CATHOUSE_EXTRA"):   # a short-lived sign-in, which doesn't count
+        return
+    for _ in range(12):
+        running = [room for room in rooms(running=True) if room.about.get("extra") != "true" and room.name != own]
+        if len(running) < MAX:
+            return
+        idle, unsure = [], False
+        for room in running:
+            try:
+                quiet, _ = activity(room)
+            except Failure:
+                continue   # can't tell, so it stays
+            if quiet is not None:
+                idle.append((quiet, room.name))
+        for quiet, name in sorted(idle, reverse=True):
+            if quiet < 5:   # only just starting
+                unsure = True
+                continue
+            with hold(name, wait=False) as free:
+                room = free and look(name)
+                if not room or not room.running:
+                    unsure = True
+                    continue
+                again, _ = activity(room)   # something may have started in it just now
+                if again is None or again < 5:
+                    unsure = True
+                    continue
+                halt(room)
+                note(f"stopped {name} to make room")
+                break
+        else:
+            if not unsure:
+                break
+            time.sleep(1)
+    raise Failure(f"{MAX} sessions are already working. Wait for one to finish, or raise the limit with:  cathouse frontdesk")
+
+
+def recover(name):
+    """Finishes or undoes a freshenup that was interrupted. The old container is kept until the new one is known to run."""
+    old = look(name.replace("cathouse-", "cathouse-old-"))
+    if not old:
+        return
+    if old.about.get("replaced") == "true":
+        incus("delete", "-f", old.name)
+    else:
+        if look(name):
+            incus("delete", "-f", name)
+        incus("rename", old.name, name)
+
+
+def own_checkout(scope, thread, cwd):
+    """Whether this is a project's own checkout, which others would share."""
+    if env.get("CATHOUSE_ALLOW_SHARED") == "1" or thread == f"folder:{cwd}":
+        return False
+    if os.path.isdir(scope + "/.git"):
+        return True
+    # A project can itself be a worktree, which looks the same as one made for a chat.
+    known = chat(thread)
+    return bool(known and known["project"]) and os.path.exists(scope + "/.git") and os.path.realpath(known["project"]) == os.path.realpath(cwd)
+
+
+def boot(room):
+    for attempt in range(2):
+        try:
+            incus("start", room.name)
+            break
+        except IncusError as error:
+            now = look(room.name)
+            if now and now.running:   # someone else was faster
+                break
+            if attempt:
+                if now and now.status != "stopped":
+                    with contextlib.suppress(IncusError):
+                        incus("stop", "-f", room.name)
+                raise failed(f"this session's container couldn't start. A fresh one may help:  cathouse freshenup {room.name}", error)
+            time.sleep(3)   # Incus may still be starting after a reboot
+    room.status, room.running = "running", True
+    # Without its DNS service a container looks healthy but reaches nothing. That's also how Linux's limit on file watchers shows up.
+    try:
+        inside(room.name, r'for i in $(seq 100); do resolvectl dns 2>/dev/null | grep -qE "^Link.*\): *[0-9a-f]" && exit 0; sleep 0.1; done; exit 1')
+    except IncusError:
+        if int(Path("/proc/sys/fs/inotify/max_user_instances").read_text()) < 1024:
+            halt(room)
+            raise Failure("Linux's limit on file watchers is too low to run this many containers. Run the installer again to raise it.")
+        if storage_full():
+            halt(room)
+            raise Failure(FULL)
+        note(f"{room.name} has no network yet")
+
+
+def start(thread, path, profile=None, fresh=False, is_chat=None):
+    """Makes sure a session's container exists, has what it needs, and runs. Returns it."""
+    cwd, name = folder(path), name_of(thread)
+    if is_chat is None:
+        is_chat = env.get("T3CODE_THREAD_ID") == thread
+    with contextlib.nullcontext() if fresh else locked(name + ".refresh", shared=True), locked(name + ".lock"):
+        (RUN / name).mkdir(exist_ok=True)
+        (RUN / name / "used").touch()
+        if not fresh:
+            recover(name)
+        room = look(name)
+        if room and room.about.get("unfinished") == "true":   # nothing ever ran in it
+            incus("delete", "-f", name)
+            room = None
+        made = room is None
+        if made:
+            scope = scope_of(cwd)
+            refuse_checkout(scope, thread, cwd)
+            about = dict(thread=thread, cwd=cwd, scope=scope, unfinished="true", **({"extra": "true"} if env.get("CATHOUSE_EXTRA") else {}))
+            try:
+                incus("copy", BASE, name, *(part for key, value in about.items() for part in ("-c", f"user.cathouse.{key}={value}")), "-c", "boot.autostart=false",
+                      "-c", "limits.cpu=" + (env.get("CATHOUSE_CPU") or "2"), "-c", "limits.memory=" + (env.get("CATHOUSE_MEM") or "2GiB"), timeout=900)
+            except IncusError as error:
+                if not incus("snapshot", "list", "cathouse-base", "-c", "n", "-f", "csv").strip():
+                    raise Failure("setup didn't finish. Run the cathouse installer again.")
+                raise failed("couldn't make a container for this session.", error)
+        try:
+            if made:
+                room = look(name)
+                if not room:
+                    raise Failure("Incus lost the container it just made. Try again.")
+                incus("config", "device", "override", name, "root", "size=" + (env.get("CATHOUSE_DISK") or "10GiB"))
+                if os.path.exists(DB):
+                    room.attach("t3", "proxy", bind="instance", listen=f"tcp:127.0.0.1:{T3_PORT}", connect=f"tcp:127.0.0.1:{T3_PORT}")
+            was = room.about.get("profile") or "plan"
+            profile = profile or was
+            for left in (RUN / name).glob("env.*"):   # of a command that never ran. The other kind of agent must never see them.
+                with contextlib.suppress(FileNotFoundError):
+                    if profile != was and not commands(name) or time.time() - left.stat().st_mtime > 60:
+                        left.unlink()
+            if is_chat:
+                room.remember(chat="true")
+            if not made:
+                # Claude and Codex get different folders from Pi and OpenCode, so they can't use one container at the same time.
+                if profile != was and commands(name):
+                    raise Failure("another agent is still running in this session. Wait for it to finish, or give each agent its own Git worktree.")
+                # A session keeps its folder. Only T3 Code moves a chat to another worktree, or somebody a project to another place.
+                scope = room.about.get("scope", "")
+                here = os.path.isdir(scope)
+                inside_it = here and (cwd + "/").startswith(scope + "/")
+                if here and not inside_it and not is_chat:
+                    raise Failure(f"the session {thread} belongs to {tidy(scope)}. Leave out the name to use this folder's own:  cathouse warmup <folder>")
+                if not inside_it:
+                    scope = scope_of(cwd)
+                    refuse_checkout(scope, thread, cwd)
+                other = not inside_it or room.about.get("lineage", "").split()[:1] != [identity(scope)]
+                if room.running and other:   # another folder, perhaps under the old name
+                    with locked("start.lock"):
+                        alone(room, scope)
+                        sync_mounts(room, cwd, scope, profile)
+            sync_mounts(room, cwd, scope, profile)
+            sync_gateways(room)
+            if env.get("OPENCODE_PASSWORD") and profile == "api" and "ocapi" not in room.devices:
+                room.attach("ocapi", "proxy", listen=f"unix:{RUN}/{name}.sock", connect="tcp:127.0.0.1:49491", uid=str(UID), mode="0600")
+            room.remember(unfinished="")
+            if not room.running:
+                with locked("start.lock"):
+                    alone(room, scope)
+                    make_room(name)
+                    boot(room)
+        except BaseException as error:
+            if made:   # only ever undoes what this run made
+                with contextlib.suppress(IncusError):
+                    incus("delete", "-f", name)
+            if isinstance(error, IncusError):
+                raise failed("couldn't get this session's container ready.", error)
+            raise
+        for finish in (own_home, lambda room: identify(room, cwd)):
+            with contextlib.suppress(IncusError, OSError):
+                finish(room)
+        (RUN / name / "used").touch()   # starting can take a while, and nobody should stop it before its command runs
+    return room
+
+
+def refuse_checkout(scope, thread, cwd):
+    if own_checkout(scope, thread, cwd):
+        raise Failure("this session uses the project's own checkout, which others would share. Start it in a new worktree."
+                      + ("" if env.get("T3CODE_THREAD_ID") else " Or leave out the name:  cathouse warmup <folder>"))
+
+
+PASSED_ON = re.compile(r"CODEX_HOME|CODEX_INTERNAL_ORIGINATOR_OVERRIDE|CATHOUSE_(CODEX_KEY|CODEX_URL|PI_ENTRY|T3_HOME)|T3_(PI|MCP)_.*|OPENCODE_(PASSWORD|CONFIG_CONTENT)"
+                       r"|ANTHROPIC_.*|CLAUDE_.*|CLAUDECODE|T3CODE_(THREAD_ID|PROJECT_ROOT|WORKTREE_PATH)|(MCP|DISABLE|ENABLE|MAX)_.*|LANG|TERM|COLORTERM")
+
+
+def run_in(thread, path, *command):
+    agent = os.path.basename(command[0])
+    room = start(thread, path, {"pi": "api", "opencode": "api", "codex": "plan", "claude": "plan"}.get(agent))
+    env.update(CATHOUSE_T3_HOME=T3_HOME, CODEX_HOME=T3_HOME + "/codex")   # where history lives, whoever starts the agent
+    if room.about.get("profile") == "api":
+        if os.access(BIN / "pi-real", os.X_OK):
+            env["CATHOUSE_PI_ENTRY"] = os.path.realpath(BIN / "pi-real")
+        for key in ("CLAUDE_CODE_OAUTH_TOKEN", "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+            env.pop(key, None)
+    # Settings go through a private file, because command-line arguments are visible to other users.
+    with tempfile.NamedTemporaryFile("w", dir=RUN / room.name, prefix="env.", delete=False, errors="surrogateescape") as file:
+        file.writelines(f"export {key}={shlex.quote(value)}\n" for key, value in env.items() if PASSED_ON.fullmatch(key))
+    # A terminal only when both ends are one, as it changes output that's saved or piped.
+    terminal = "-t" if os.isatty(0) and os.isatty(1) else "-T"
+    os.execvp("incus", ["incus", "exec", room.name, terminal, "--env", "HOME=" + HOME, "--env", "USER=" + Path(HOME).name, "--env", "SHELL=/bin/bash",
+                        "--", "setpriv", "--reuid", str(UID), "--regid", str(GID), "--init-groups", "/bin/bash", "-c",
+                        '. "$1"; rm -f "$1"; cd "$2" || exit 1; shift 2; exec "$@"', "cathouse", "/var/lib/cathouse/" + os.path.basename(file.name), folder(path), *command])
+
+
+def forget(room):
+    incus("delete", "-f", room.name)
+    subprocess.run(["rm", "-rf", "--", *(str(RUN / (room.name + end)) for end in ("", ".seen", ".mounted", ".sock"))], check=False)
+
+
+def clean():
+    chat("")   # fails if the database can't be read, before anything is changed
+    problems = 0
+    for room in rooms():
+        try:
+            if not room.running and (room.thread.startswith("folder:") or not os.path.exists(DB)):
+                continue   # nothing to do, and this runs every minute
+            with hold(room.name, wait=False) as free:   # otherwise it's in use right now
+                room = free and look(room.name)
+                if not room:
+                    continue
+                quiet, known = activity(room)
+                if known and (known["deleted"] or known["archived"] is not None and known["archived"] >= GRACE):
+                    forget(room)
+                    print(f"{room.name}: removed")
+                elif room.running and quiet is not None and quiet >= IDLE:
+                    halt(room)
+                    print(f"{room.name}: stopped, idle for {int(quiet)}s")
+                elif room.running and known:
+                    # T3 Code can recreate a worktree while its agent is still running.
+                    cwd, scope, seen = room.about.get("cwd", ""), room.about.get("scope", ""), RUN / f"{room.name}.seen"
+                    if os.path.isdir(cwd) and os.path.isdir(scope) and (not seen.exists() or seen.read_text() != identity(cwd)):
+                        sync_mounts(room, cwd, scope, room.about.get("profile") or "plan")
+        except (Failure, OSError) as error:
+            print(f"{room.name if room else 'a session'}: {error}", file=sys.stderr)
+            problems += 1
+    for old in rooms("cathouse-old-[0-9a-f]{12}"):   # left by a freshenup that worked, but couldn't tidy up
+        if old.about.get("replaced") == "true":
+            incus("delete", "-f", old.name)
+    if problems:
+        raise Failure(f"couldn't tidy up {problems} of the sessions. It tries again every minute.")
+
+
+def find(typed):
+    """What someone typed -> the session."""
+    if not typed:
+        raise Failure("which session? Give its project folder, or its name from:  cathouse lineup")
+    for name in (name_of("folder:" + os.path.realpath(typed)), name_of(typed)):   # even if that folder is gone
+        with hold(name):
+            recover(name)
+            if room := look(name):
+                return room
+    raise Failure(f"there's no session for {typed}. See them with:  cathouse lineup")
+
+
+def folder_of(room):
+    cwd = room.about.get("cwd", "")
+    if not os.path.isdir(cwd):
+        raise Failure("can't find this session's project folder")
+    return cwd
+
+
+@contextlib.contextmanager
+def session(typed, ends=False):
+    """A session that nothing else touches meanwhile."""
+    name = find(typed).name
+    with hold(name):
+        room = look(name)
+        if not room:
+            raise Failure(f"there's no session for {typed}. See them with:  cathouse lineup")
+        expected(room)
+        if ends and commands(name):
+            note("this stops what was running in it")
+        yield room
+
+
+def refresh(typed):
+    """The old container stays until the new one runs."""
+    name = find(typed).name
+    old = name.replace("cathouse-", "cathouse-old-")
+    with locked(name + ".refresh"):
+        recover(name)
+        with locked(name + ".lock"):
+            room = look(name)
+            if not room:
+                raise Failure(f"there's no session for {typed}. See them with:  cathouse lineup")
+            expected(room)
+            cwd, was_running = folder_of(room), room.running
+            if commands(name):
+                note("this stops what was running in it")
+            halt(room)
+            incus("rename", name, old)
+        try:
+            new = start(room.thread, cwd, room.about.get("profile"), fresh=True, is_chat=room.about.get("chat") == "true")
+            if room.about.get("keep") == "true":
+                new.remember(keep="true")
+        except BaseException as error:
+            with locked(name + ".lock"):
+                recover(name)
+                if was_running:
+                    with contextlib.suppress(Failure):
+                        incus("start", name)
+            if isinstance(error, Failure):
+                print(f"cathouse: {error}", file=sys.stderr)
+                raise Failure("couldn't start a fresh container, so the old one was kept.")
+            raise
+        incus("config", "set", old, "user.cathouse.replaced=true")
+        with contextlib.suppress(IncusError):   # otherwise cleanup gets it
+            incus("delete", "-f", old)
+    return new
+
+
+def lineup():
+    table = [("SESSION", "STATE", "MEMORY", "DEV SERVERS", "PROJECT")]
+    for room in rooms():
+        cwd = room.about.get("cwd", "-")
+        if cwd.startswith(T3_HOME + "/worktrees/"):
+            cwd = re.sub(r"-[0-9a-f]{16}$", "", cwd[len(T3_HOME + "/worktrees/"):])
+        servers = [f"localhost:{note.read_text().strip()}" for note in sorted((RUN / "ports").glob(room.name + "-*.at"))] if room.running else []
+        table.append((room.name, room.status + (", kept on" if room.about.get("keep") == "true" else ""),
+                      f"{room.memory // 2**20}MiB" if room.memory else "-", " ".join(servers) or "-", tidy(cwd)))
+    widths = [max(map(len, column)) for column in zip(*table)]
+    for row in table:
+        print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
+
+
+def stopped(received, _):
+    for number_ in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):   # asking twice doesn't interrupt the undoing
+        signal.signal(number_, signal.SIG_IGN)
+    sys.exit(128 + received)
+
+
+def main(args):
+    command, rest = (args or [""])[0], args[1:]
+    at = lambda i: rest[i] if len(rest) > i else ""
+    if command in ("ui", "frontdesk"):
+        os.execv(BIN / "cathouse-ui", ["cathouse-ui", "open"])
+    if command in ("help", "-h", "--help"):
+        return print(__doc__)
+    if command == "":
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    if command == "name":
+        if not at(0):
+            raise Usage("which session?")
+        return print(name_of(at(0)))
+    known = "run entertain ls lineup start warmup shell visit keep overnight stop lightsout fresh freshenup rm checkout clean housekeeping exec".split()
+    if command not in known:
+        print(f"cathouse: there's no command called {command}. Here's the menu:\n" + __doc__.split("\n", 1)[1], file=sys.stderr)
+        sys.exit(2)
+    try:
+        incus("query", "/1.0", timeout=30)
+    except (IncusError, FileNotFoundError):
+        raise Failure("can't reach Incus. Run the installer again to repair it, or try:  sudo systemctl start incus")
+    if command in ("run", "entertain"):
+        if not rest:
+            raise Usage("which folder?")
+        cwd = folder(at(0))
+        if at(1) in ("claude", "codex", "pi", "opencode") and not os.access(BIN / f"{at(1)}-real", os.X_OK):
+            raise Failure(f"{at(1)} wasn't here when cathouse was set up. Install it, then run the cathouse installer again.")
+        env["CATHOUSE_ALLOW_SHARED"] = "1"   # a folder always gets the same container, so its own checkout is safe to use
+        run_in("folder:" + cwd, cwd, *(rest[1:] or ["/bin/bash"]))
+    elif command in ("ls", "lineup"):
+        lineup()
+    elif command in ("start", "warmup"):
+        if not at(0):
+            raise Usage("which project folder?")
+        if at(1):
+            room = start(at(0), at(1))
+        elif os.path.isdir(at(0)):
+            cwd = folder(at(0))
+            room = start("folder:" + cwd, cwd)   # the one entertain uses
+        else:
+            try:
+                room = find(at(0))
+            except Failure:
+                print("  To make one, give its project folder:  cathouse warmup <folder>", file=sys.stderr)
+                raise
+            expected(room)
+            room = start(room.thread, folder_of(room), is_chat=room.about.get("chat") == "true")
+        print(room.name)
+    elif command in ("shell", "visit"):
+        room = find(at(0))
+        run_in(room.thread, folder_of(room), "/bin/bash")
+    elif command in ("keep", "overnight"):
+        if at(1) not in ("", "on", "off"):
+            raise Usage("that's either on or off.")
+        with session(at(0)) as room:
+            room.remember(keep="false" if at(1) == "off" else "true")
+    elif command in ("stop", "lightsout"):
+        with session(at(0)) as room:
+            halt(room)
+    elif command in ("fresh", "freshenup"):
+        print(refresh(at(0)).name)
+    elif command in ("rm", "checkout"):
+        with session(at(0), ends=True) as room:
+            forget(room)
+    elif command in ("clean", "housekeeping"):
+        clean()
+    elif command == "exec":
+        if len(rest) < 3:
+            raise Usage("exec needs a session, a folder and a command.")
+        run_in(*rest)
+
+
+if __name__ == "__main__":
+    for number_ in (signal.SIGTERM, signal.SIGHUP):   # so that what's half done is undone
+        signal.signal(number_, stopped)
+    try:
+        main(sys.argv[1:])
+    except Failure as error:
+        print(f"cathouse: {error}", file=sys.stderr)
+        sys.exit(2 if isinstance(error, Usage) else 1)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except OSError as error:
+        print(f"cathouse: {error.strerror or error}" + (f": {error.filename}" if error.filename else ""), file=sys.stderr)
+        sys.exit(1)
+    except Exception as error:   # T3 Code shows the last line that starts with our name
+        print(f"cathouse: something unexpected went wrong ({type(error).__name__}: {error})", file=sys.stderr)
+        sys.exit(1)

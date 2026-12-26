@@ -35,7 +35,7 @@ if [ -n "$mac" ]; then
     for d in $KEYS; do rm -rf ".t3-cathouse/$d"; done
     [ "$ALL" = 1 ] || exit 0
     for d in $HISTORY; do rm -rf ".t3-cathouse/$d"; done
-    rm -rf .config/systemd .config/incus .local .cache .npm .t3 .claude .claude.json .codex .pi .opencode .bash* .profile .sudo_as_admin_successful
+    rm -rf .config/systemd .config/incus .local .cache .npm .t3 .claude .claude.json .codex .pi .opencode .gitconfig .bash* .profile .sudo_as_admin_successful
     rmdir .config .t3-cathouse/worktrees/* .t3-cathouse/worktrees .t3-cathouse 2>/dev/null   # never looks inside a working copy
     ls -A >/home/kept/.left; [ "$(cat .left)" = .left ] || { rm .left; exit 9; }' >/dev/null 2>&1 && code=0 || code=$?
   if [ "$history" = 1 ] && [ "$code" = 0 ]; then
@@ -64,7 +64,10 @@ done
 systemctl --user daemon-reload
 systemctl --user reset-failed 'cathouse*' 2>/dev/null || true
 if command -v incus >/dev/null 2>&1; then
-  for name in $(incus list '^cathouse-(old-)?[0-9a-f]{12}$|^cathouse-base$' -c n -f csv </dev/null); do incus delete -f "$name" </dev/null; done
+  names=$(incus list '^cathouse-(old-)?[0-9a-f]{12}$|^cathouse-base$' -c n -f csv </dev/null) || { say "Incus didn't list its containers. Run this again." >&2; exit 1; }
+  for name in $names; do
+    incus delete -f "$name" </dev/null || incus delete -f "$name" </dev/null || { say "couldn't remove the container $name. Run this again to retry." >&2; exit 1; }
+  done
 fi
 rm -rf "$HOME/.local/share/cathouse" "$HOME/.config/cathouse" "$HOME/.cache/cathouse" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cathouse"
 rm -f "$HOME/.local/bin/cathouse"

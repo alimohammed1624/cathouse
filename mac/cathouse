@@ -7,12 +7,15 @@ state=$(docker inspect -f '{{.State.Running}}' cathouse 2>/dev/null) || {
 }
 [ "$state" = true ] || docker start cathouse >/dev/null || exit 1
 user=$(id -un); run=/run/user/$(id -u); job=$run/mac-$$
-case $PWD/ in "$HOME"/*) dir=$PWD ;; *) dir=$HOME ;; esac
-[ -t 0 ] && [ -t 1 ] && tty=-it || tty=-i
+case $PWD/ in "$HOME"/*) dir=$PWD ;; *) dir=/ ;; esac   # only the home folder is shared, so elsewhere a relative path can't be found
+case ${1:-} in
+  run|entertain|shell|visit|exec) [ -t 0 ] && [ -t 1 ] && opts=-it || opts=-i ;;
+  *) opts=; exec </dev/null ;;   # these read nothing, and mustn't eat the input of a loop they're in
+esac
 
 inside() { # docker-options... -- arguments; waits if the Linux side is still starting
-  opts=; while [ "$1" != -- ]; do opts="$opts $1"; shift; done; shift
-  docker exec $opts -u "$user" -w "$dir" -e TERM="${TERM:-xterm-256color}" -e COLORTERM -e LANG=C.UTF-8 \
+  set -- "$@"; o=; while [ "$1" != -- ]; do o="$o $1"; shift; done; shift
+  docker exec $o -u "$user" -w "$dir" -e TERM="${TERM:-xterm-256color}" -e COLORTERM -e LANG=C.UTF-8 \
     -e XDG_RUNTIME_DIR="$run" -e HOME="/home/$user" -e USER="$user" cathouse sh -c '
       systemctl is-system-running --wait >/dev/null 2>&1
       n=0; until [ -w "$XDG_RUNTIME_DIR" ] && incus query /1.0 </dev/null >/dev/null 2>&1; do
@@ -31,6 +34,10 @@ case ${1:-} in ui|frontdesk)
   exit 0 ;;
 esac
 
-# If this terminal closes, stop the command inside too. Docker would leave it running.
-trap 'docker exec cathouse sh -c "kill \$(cat $job)" >/dev/null 2>&1; exit 129' HUP TERM
-inside $tty -- "$@"
+# If this terminal closes, or Ctrl-C ends a pipe, stop the command inside too. Docker would leave it running. Shells only heed HUP.
+end() { docker exec cathouse sh -c 'p=$(cat "$1") && kill -HUP "$p"; rm -f "$1"' sh "$job" >/dev/null 2>&1; }
+trap 'end; exit 129' HUP; trap 'end; exit 130' INT; trap 'end; exit 143' TERM
+if [ "$opts" = -it ]; then inside -it -- "$@"; else
+  inside $opts -- "$@" <&0 & wait $!   # in the background, or the shell would only react once it's over
+fi
+code=$?; docker exec cathouse rm -f "$job" >/dev/null 2>&1; exit $code

@@ -75,6 +75,7 @@ Claude Code or Codex, because the providers don't allow that.
 
 **On a Mac**
 
+- Keeps agent history and settings in a Docker volume. Where this page says `~/.t3-cathouse`, that's inside it.
 - Runs one Docker container called `cathouse`, which starts whenever Docker does. It's privileged and
   can read and change files in your home folder, but each session only gets its own project folder.
 - Uses up to 15 GB of disk for sessions, inside Docker.
@@ -108,7 +109,7 @@ Claude Code or Codex, because the providers don't allow that.
 | --- | --- |
 | `CATHOUSE_YES=1` | Don't ask any questions |
 | `CATHOUSE_POOL=30GiB` | Let containers use more disk in total. Only applies when Incus isn't set up yet. |
-| `CATHOUSE_T3=/path/to/t3` | Use a different T3 Code version from your usual one |
+| `CATHOUSE_T3=/path/to/t3` | Use this T3 Code instead of `~/.local/bin/t3`. Not on a Mac. |
 | `CATHOUSE_REF=main` | Install a specific branch, tag or commit |
 | `CATHOUSE_FRESH_BASE=1` | Give new sessions up-to-date packages. Upgrading doesn't do that by itself. |
 
@@ -240,7 +241,8 @@ worktree.
 - Each chat needs its own worktree, which is the default. A chat set to use the project's current
   checkout is refused.
 - Use the providers the installer sets up. Ones you add yourself can bypass cathouse.
-- Push from the app's Git menu. The file viewer, Git actions and browser run outside the containers.
+- Push from the app's Git menu. The file viewer, Git actions and browser run outside the containers. On a Mac,
+  push a chat's branch from the Mac instead, as the menu has no access to your GitHub login there.
 - With Codex installed, T3 Code uses it for automatic titles and branch names. That doesn't work here, so it
   warns that it couldn't rename the branch. It's harmless.
 - If your router or proxy started after T3 Code, Pi and OpenCode have no models at first. They come back by

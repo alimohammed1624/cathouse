@@ -84,7 +84,10 @@ P
 fi
 usermod -aG incus-admin "$user"
 # Every container needs about 15 of these, and Linux allows 128 by default.
-printf "fs.inotify.max_user_instances=8192\nkernel.keys.maxkeys=5000\nkernel.keys.maxbytes=2000000\n" >/etc/sysctl.d/60-cathouse.conf
+for limit in fs.inotify.max_user_instances:8192 kernel.keys.maxkeys:5000 kernel.keys.maxbytes:2000000; do   # never lowers one
+  have=$(sysctl -n "${limit%%:*}"); [ "$have" -gt "${limit#*:}" ] || have=${limit#*:}
+  echo "${limit%%:*}=$have"
+done >/etc/sysctl.d/60-cathouse.conf
 sysctl -q -p /etc/sysctl.d/60-cathouse.conf
 # Services that are already running only notice a new group after a restart, so allow this user directly, each time Incus starts.
 for unit in socket service; do
@@ -132,7 +135,7 @@ get_source() {
 # On a Mac, everything runs in one Docker container called cathouse, and this script runs again inside it.
 mac() {
   PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.pi/agent/bin"; export PATH
-  export DOCKER_CLI_HINTS=false
+  export DOCKER_CLI_HINTS=false BUILDX_NO_DEFAULT_ATTESTATIONS=1   # or an unchanged image would look new every time
   user=$(id -un)
   have docker || die "Docker isn't installed. Get Docker Desktop from https://docs.docker.com/desktop/setup/install/mac-install/"
   docker info >/dev/null 2>&1 || die "Docker isn't running. Start it, then run this again."
@@ -152,11 +155,16 @@ mac() {
   say "Building the Linux side. This can take a few minutes..."
   docker build -q -t cathouse --build-arg USER_NAME="$user" --build-arg USER_ID="$(id -u)" "$src/mac" >/dev/null
   if [ "$(docker inspect -f '{{.Image}}' cathouse 2>/dev/null)" != "$(docker inspect -f '{{.Id}}' cathouse:latest)" ]; then
+    if [ "$(docker exec -u "$user" cathouse pgrep -fc '^incus exec' 2>/dev/null || true)" -gt 0 ] 2>/dev/null; then
+      say "this upgrade restarts cathouse's Linux side, which stops the sessions that are working now. Their files and history stay."
+      [ "${CATHOUSE_YES:-0}" = 1 ] || { ask "Go ahead? [y/N] "; case $REPLY in y|Y|yes|Yes) ;; *) die "nothing was changed." ;; esac; }
+    fi
     docker rm -f cathouse >/dev/null 2>&1 || true   # sessions and settings are in the volumes
     docker run -d --name cathouse --hostname cathouse --privileged --cgroupns private --tmpfs /run --restart unless-stopped \
       -v cathouse-incus:/var/lib/incus -v cathouse-home:"/home/$user" -v "$HOME:$HOME" \
       -p 127.0.0.1:3780:3780 -p 127.0.0.1:3781:3781 -p "127.0.0.1:$MAC_PORTS:$MAC_PORTS" cathouse >/dev/null
   fi
+  docker start cathouse >/dev/null || die "Docker couldn't start it. If it says a port is in use, close what's using it, then run this again."
   tries=0
   until docker exec -u "$user" -e XDG_RUNTIME_DIR="/run/user/$(id -u)" cathouse systemctl --user list-units >/dev/null 2>&1; do
     tries=$((tries + 1)); [ "$tries" -lt 40 ] || die "the container didn't start. See:  docker logs cathouse"; sleep 1
@@ -165,6 +173,12 @@ mac() {
   for agent in claude codex pi opencode; do ! have "$agent" || agents="$agents $agent"; done
   [ -n "$agents" ] || agents=claude
   ! have t3 || agents="$agents t3"
+  printf '%s\n' "$HOME" | docker exec -i cathouse sh -c 'cat >/etc/cathouse-mac'   # which folder is the Mac's own home
+  # The Git menu in T3 Code runs in there too, and commits as you.
+  for key in user.name user.email; do
+    value=$(git config --global "$key" 2>/dev/null) || continue
+    docker exec -u "$user" -e HOME="/home/$user" cathouse git config --global "$key" "$value"
+  done
   tar -C "$src" -cf - bin shell ui setup.sh install.sh uninstall.sh | docker exec -i cathouse sh -c 'rm -rf /opt/cathouse; mkdir /opt/cathouse; tar -C /opt/cathouse -xf -; chmod -R a+rX /opt/cathouse'
   has_tty && [ "${CATHOUSE_YES:-0}" != 1 ] && tty=-it || tty=-i
   if [ "$tty" = -it ]; then exec 3</dev/tty; else exec 3</dev/null; fi
@@ -214,7 +228,7 @@ linux_agents() {
   mkdir -p "$HOME/.local/bin"
   for agent in $CATHOUSE_AGENTS; do
     if [ "$agent" = codex ]; then CATHOUSE_CODEX=latest; export CATHOUSE_CODEX; continue; fi   # setup.sh gets that one
-    have "$agent" || say "Installing $agent for Linux..."
+    if have "$agent"; then say "Updating $agent for Linux..."; linux_agent "$agent" || true; else say "Installing $agent for Linux..."; fi
     tries=0
     until have "$agent"; do
       tries=$((tries + 1))
