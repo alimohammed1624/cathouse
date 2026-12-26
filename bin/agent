@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 from urllib.request import Request, urlopen
 
 env = os.environ
@@ -31,6 +32,12 @@ if env.get("CATHOUSE_CODEX_URL") and not env.get("CATHOUSE_CODEX_KEY"):
 configured = []
 
 
+def reachable(url):
+    if local and os.path.exists("/etc/cathouse-mac"):
+        return re.sub(r"^(https?://)(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)", r"\1host.docker.internal", url)
+    return url
+
+
 def gateways():
     for provider, address, url, token in (
         ("anthropic", "ANTHROPIC_BASE_URL", gateway, "CATHOUSE_ANTHROPIC_KEY"),
@@ -45,13 +52,14 @@ def gateways():
         configured.append(address)
         if provider == "anthropic":
             url = url.removesuffix("/v1") + "/v1"
-        request = Request(url + "/models", headers={"Authorization": "Bearer " + env[token]})
+        request = Request(reachable(url) + "/models", headers={"Authorization": "Bearer " + env[token]})
         try:
             with urlopen(request, timeout=4) as response:
                 ids = [m["id"] for m in json.load(response)["data"] if m.get("id")]
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError) as error:
             ids = []
-            print(f"cathouse: couldn't get a list of models from the gateway in {address}", file=sys.stderr)
+            refused = getattr(error, "code", None) in (401, 403)
+            print(f"cathouse: the gateway in {address} " + ("refused its key" if refused else "didn't give a list of models"), file=sys.stderr)
         # Some gateways serve both APIs from the same catalog.
         if env.get("CATHOUSE_ANTHROPIC_KEY") and env.get("CATHOUSE_CODEX_KEY"):
             ids = [i for i in ids if ("claude" in i.lower()) == (provider == "anthropic")]
@@ -120,6 +128,17 @@ def given(*options):
 
 args = sys.argv[1:]
 root = home / agent
+if agent == "wait":   # T3 Code's service waits a little for a gateway that starts at the same time. Without it, there are no models for minutes.
+    for url in (gateway, env.get("CATHOUSE_CODEX_URL")):
+        for _ in range(20 if url else 0):
+            try:
+                urlopen(reachable(url), timeout=2).close()
+            except OSError as error:
+                if isinstance(getattr(error, "reason", None), ConnectionRefusedError):
+                    time.sleep(1)
+                    continue
+            break
+    sys.exit()
 if agent == "pi":
     env["PI_CODING_AGENT_DIR"] = str(root)
     if args != ["--version"]:
@@ -137,15 +156,17 @@ if agent == "pi":
     node, entry = (here / "pi-node", (here / "pi-real").resolve()) if local else ("node", env["CATHOUSE_PI_ENTRY"])
     os.execvp(node, [node, entry, *args])
 
-for field in ("DATA", "CONFIG", "CACHE"):
-    env["XDG_" + field + "_HOME"] = str(root / field.lower())
-# PTY sockets and daemon registrations belong to this machine alone.
-env["XDG_STATE_HOME"] = str(root / "state" / ("inventory" if local else os.uname().nodename))
+# In a container, cathouse puts OpenCode's folders in their usual places. Here, it's pointed at them.
+places = dict(data=".local/share", config=".config", state=".local/state")
+if local:
+    places = dict(data=root / "data", config=root / "config", state=root / "state/inventory")
+    env.update(XDG_CACHE_HOME=str(root / "cache"), **{f"XDG_{field.upper()}_HOME": str(place) for field, place in places.items()})
+places = {field: Path.home() / place / "opencode" for field, place in places.items()}
 if args != ["--version"]:
     config = json.loads(env.get("OPENCODE_CONFIG_CONTENT") or "{}")
-    remembered = Path(env["XDG_STATE_HOME"], "opencode/model.json")
+    remembered = places["state"] / "model.json"
     chosen = [str(m.get("providerID")) for m in (json.loads(remembered.read_text() or "{}").get("recent") or [])[:1]] if remembered.is_file() else []
-    for file in (root / "config/opencode").glob("*.json*"):
+    for file in places["config"].glob("*.json*"):
         chosen += re.findall(r'"model"\s*:\s*"([^"/]+)/', file.read_text())
     found = list(gateways())
     # A model from a gateway that's gone is no choice at all.
@@ -165,7 +186,7 @@ if args != ["--version"]:
             "cathouse: couldn't get a list of models with your API key, and OpenCode would use a free one hosted by someone else "
             "instead. Check the key with  cathouse frontdesk  or choose a model with --model")
     elif configured and not found and not own_key:
-        logins = root / "data/opencode/auth.json"
+        logins = places["data"] / "auth.json"
         # T3 Code would list only those free models, until the server is started again. This way it asks again.
         serving = args[:1] == ["serve"] and not (logins.is_file() and json.loads(logins.read_text() or "{}"))
         if serving or started and not chosen:

@@ -213,6 +213,8 @@ def place(cwd):
     if path.is_relative_to(T3_HOME / "worktrees"):
         name = re.sub(r"-[0-9a-f]{16}$", "", str(path.relative_to(T3_HOME / "worktrees")))
         return dict(project=name, where="T3 Code chat", path="T3 Code chat")
+    if path.is_relative_to(T3_HOME / "scratch"):
+        return dict(project=path.name, where="T3 Code chat", path="T3 Code chat without a project")
     full = "~/" + str(path.relative_to(HOME)) if path.is_relative_to(HOME) else str(path)
     parts = full.split("/")
     short = "/".join([parts[0], "…", *parts[-2:]]) if len(parts) > 4 else full

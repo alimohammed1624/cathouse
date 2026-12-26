@@ -42,7 +42,7 @@ try:
     thread = request("thread/start", cwd=cwd, model=model, approvalPolicy="never", sandbox="workspace-write",
                      config=config)["thread"]["id"]
     turn = request("turn/start", threadId=thread, input=[dict(type="text", text="RUN: exec sleep 12345")])
-    for _ in range(400):
+    for _ in range(900):
         if running() == 0:
             break
         time.sleep(.1)

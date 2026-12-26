@@ -73,6 +73,10 @@ halt() { # container; asks nicely first
   q stop "$1" --timeout 15 2>/dev/null || q stop -f "$1" || [ "$(status_of "$1")" = STOPPED ]
 }
 devices_of() { incus list "^$1\$" -f json </dev/null | jq -r '.[].devices // {} | keys[]'; }   # `config device list` draws a table since Incus 7
+rooms() { # jq-filter [status=running] -> a line for each session; fails if Incus doesn't answer, so that's never taken for "none"
+  local all; all=$(incus list '^cathouse-[0-9a-f]{12}$' ${2:+"$2"} -f json </dev/null) && jq -er "if type == \"array\" then ([.[] | $1 | @tsv] | join(\"\\n\")) else error end" <<<"$all" ||
+    die "couldn't get the list of sessions from Incus. Try again."
+}
 status_of() { incus list "^$1\$" -c s -f csv </dev/null; }
 
 private() { # full path -> why it can't be shared, if it can't
@@ -80,7 +84,7 @@ private() { # full path -> why it can't be shared, if it can't
   for own in "$HOME" $MAC; do
     [ "$1" != / ] && [[ $own/ != "$1"/* ]] || { echo "that would share your whole home folder, with everything in it. Choose a project folder inside it."; return; }
   done
-  case $1 in "$T3_HOME"/worktrees/*) return ;; esac
+  case $1 in "$T3_HOME"/worktrees/*|"$T3_HOME"/scratch/*) return ;; esac   # a chat's own; the second kind has no project
   for own in "$T3_HOME" "$HOME/.config/cathouse"; do
     [[ $1/ != "$own"/* && $own/ != "$1"/* ]] || { echo "that folder holds cathouse's saved keys and every session's history. Choose a project folder."; return; }
   done
@@ -115,20 +119,23 @@ mounts_for() { # cwd container -> lines of: device, source, path in container, r
   printf 'attach\t%s\t%s\tfalse\n' "$T3_HOME/userdata/attachments" "$T3_HOME/userdata/attachments"
   # A Pi or OpenCode session never gets Claude's or Codex's sign-in folders.
   if [ "${profile:-$(incus config get "$2" user.cathouse.profile </dev/null)}" = api ]; then
-    local agent pkg
-    for agent in pi opencode; do
-      [ -x "$BIN/$agent-real" ] || continue
-      mkdir -p -m 700 "$T3_HOME/$agent" || return 1
-      printf '%s\t%s\t%s\tfalse\n' "$agent" "$T3_HOME/$agent" "$T3_HOME/$agent"
-      printf '%scli\t%s\t/usr/local/bin/%s\ttrue\n' "$agent" "$BIN/agent" "$agent"
-      if [ "$agent" = pi ]; then
-        pkg=$(readlink -f "$BIN/pi-package")
-        printf 'pipkg\t%s\t%s\ttrue\n' "$pkg" "$pkg"
-        printf 'pinode\t%s\t/usr/local/bin/node\ttrue\n' "$(readlink -f "$BIN/pi-node")"
-      else
-        printf 'opencodereal\t%s\t/usr/local/bin/opencode-real\ttrue\n' "$(readlink -f "$BIN/opencode-real")"
-      fi
-    done
+    local pkg
+    if [ -x "$BIN/pi-real" ]; then
+      mkdir -p -m 700 "$T3_HOME/pi" || return 1
+      printf 'pi\t%s\t%s\tfalse\n' "$T3_HOME/pi" "$T3_HOME/pi"
+      printf 'picli\t%s\t/usr/local/bin/pi\ttrue\n' "$BIN/agent"
+      pkg=$(readlink -f "$BIN/pi-package"); printf 'pipkg\t%s\t%s\ttrue\n' "$pkg" "$pkg"
+      printf 'pinode\t%s\t/usr/local/bin/node\ttrue\n' "$(readlink -f "$BIN/pi-node")"
+    fi
+    if [ -x "$BIN/opencode-real" ]; then
+      # Only OpenCode's own folders, in their usual places. Anything else an agent installs stays in the container.
+      root=$T3_HOME/opencode; mkdir -p -m 700 "$root" "$root/data/opencode" "$root/config/opencode" "$root/state/$2/opencode" || return 1
+      printf 'opencodedata\t%s\t%s\tfalse\n' "$root/data/opencode" "$HOME/.local/share/opencode"
+      printf 'opencodeconfig\t%s\t%s\tfalse\n' "$root/config/opencode" "$HOME/.config/opencode"
+      printf 'opencodestate\t%s\t%s\tfalse\n' "$root/state/$2/opencode" "$HOME/.local/state/opencode"
+      printf 'opencodecli\t%s\t/usr/local/bin/opencode\ttrue\n' "$BIN/agent"
+      printf 'opencodereal\t%s\t/usr/local/bin/opencode-real\ttrue\n' "$(readlink -f "$BIN/opencode-real")"
+    fi
     return 0
   fi
   mkdir -p "$cfg" || return 1
@@ -163,14 +170,25 @@ sync_mounts() { # container cwd
     moved+=("$path")
   done <<<"$list"
   for dev in $devices; do
-    case $dev in trees|work|git*|claude|attach|cli|codex*|pi*|opencode|opencodecli|opencodereal|env)
+    case $dev in trees|work|git*|claude|attach|cli|codex*|pi*|opencode*|env)
       [[ $want == *" $dev="* ]] || q config device remove "$n" "$dev" || return 1 ;; esac
   done
   [ "$before" = "$want" ] && [ "$known" = "$before" ] || changed=1
   known=$(incus config get "$n" user.cathouse.lineage </dev/null); id=$(lineage "$(incus config get "$n" user.cathouse.scope </dev/null)")
   [ "$known" = "$id" ] || q config set "$n" user.cathouse.lineage="$id" || return 1
   stat -c %d:%i "$2" >"$RUN/$n.seen"   # lets clean tell cheaply whether the folder was replaced
+  [ -z "$changed" ] || touch "$RUN/$n.mounted"
   [ -z "$changed" ] || q config set "$n" user.cathouse.mounts="${want:1:-1}" user.cathouse.cwd="$2" ${profile:+user.cathouse.profile="$profile"}
+}
+
+# To share a folder inside the home folder, Incus makes the ones above it, as root. Gives those to the agent.
+own_home() { # container
+  [ -e "$RUN/$1.mounted" ] || return 0
+  local paths; mapfile -t paths < <(incus list "^$1\$" -f json </dev/null | jq -r '.[].devices[] | select(.type == "disk").path')
+  incus exec "$1" -- sh -c 'home=$1 owner=$2; shift 2
+    for p; do
+      while p=${p%/*}; [ "$p" != "$home" ] && [ "${p#"$home"/}" != "$p" ]; do mountpoint -q "$p" || [ "$(stat -c %u "$p")" != 0 ] || chown "$owner" "$p"; done
+    done' sh "$HOME" "$(id -u):$(id -g)" "${paths[@]}" </dev/null && rm -f "$RUN/$1.mounted"
 }
 
 # Agents commit as you. This is Git's lowest priority, so a repository's own settings still win.
@@ -240,26 +258,29 @@ lineage() { # folder -> it and each folder it's in, as device:inode
   local p=$1 all=(); while [ -n "$p" ]; do all+=("$p"); p=${p%/*}; done; stat -c %d:%i "${all[@]}" | paste -sd' '
 }
 alone() { # container folder
-  local mine chat n path theirs line; mine=$(lineage "$2") && chat=$(incus config get "$1" user.cathouse.chat </dev/null) || return 1
+  local mine chat n path theirs line own all; all=$(rooms '[.name, .devices.work.path // "-", "-" + (.config["user.cathouse.chat"] // ""), .config["user.cathouse.lineage"] // "none"]' status=running) && mine=$(lineage "$2") && chat=$(incus config get "$1" user.cathouse.chat </dev/null) || return 1
   while IFS=$'\t' read -r n path theirs line; do
-    [ "$n" != "$1" ] && [ "$chat$theirs" != true-true ] || continue
-    [[ $path/ == "$2"/* || $2/ == "$path"/* || " $line " == *" ${mine%% *} "* || " $mine " == *" ${line%% *} "* ]] || continue
+    [ -n "$n" ] && [ "$n" != "$1" ] && [ "$chat$theirs" != true-true ] || continue
+    [[ $path/ == "$2"/* || $2/ == "$path"/* || " $line " == *" ${mine%% *} "* || " $mine " == *" ${line%% *} "* ]] || {
+      # It isn't where it was. Is it somewhere inside this one now?
+      own=${line%% *}; [ "$own" != none ] && [ "$(stat -c %d:%i "$path" 2>/dev/null)" != "$own" ] &&
+        [ -n "$(find "$2" -type d -inum "${own#*:}" -print -quit 2>/dev/null)" ] || continue; }
     die "another session is already open on these files, in ${path/#"$HOME"/\~}. Stop it with  cathouse lightsout $n  or use a Git worktree beside the project, not inside it."; return 1
-  done < <(incus list '^cathouse-[0-9a-f]{12}$' status=running -f json </dev/null |
-    jq -r '.[] | [.name, .devices.work.path // "-", "-" + (.config["user.cathouse.chat"] // ""), .config["user.cathouse.lineage"] // "none"] | @tsv')
+  done <<<"$all"
 }
 
 make_room() { # stop the longest-idle container if the limit is reached
   [ -z "${CATHOUSE_EXTRA:-}" ] || return 0   # a short-lived sign-in, which doesn't count
-  local n tid a d idle busy pick best young tries=0
-  while [ "$(incus list '^cathouse-[0-9a-f]{12}$' status=running -c user.cathouse.extra -f csv </dev/null | grep -vc true)" -ge "$MAX" ]; do
+  local n tid a d idle busy pick best young tries=0 all
+  while all=$(rooms 'select(.config["user.cathouse.extra"] != "true") | [.name, .config["user.cathouse.thread"]]' status=running) || return 1
+    [ "$(grep -c . <<<"$all")" -ge "$MAX" ]; do
     pick=''; best=-1; young=
-    while IFS=, read -r n tid; do
+    while IFS=$'\t' read -r n tid; do
       [ -n "$tid" ] || continue
       read -r a d idle busy < <(chat_state "$n" "$tid") || continue
       if [ "$busy" = 0 ] && [ "$idle" -lt 5 ]; then young=1; continue; fi
       if [ "$busy" = 0 ] && [ "$idle" -gt "$best" ]; then pick=$n best=$idle; fi
-    done < <(incus list '^cathouse-[0-9a-f]{12}$' status=running -c n,user.cathouse.thread -f csv </dev/null)
+    done <<<"$all"
     if [ -z "$pick" ] && [ -n "$young" ] && [ $((tries += 1)) -lt 9 ]; then sleep 1; continue; fi
     [ -n "$pick" ] || { die "$MAX sessions are already working. Wait for one to finish, or raise the limit with:  cathouse frontdesk"; return 1; }
     halt "$pick" || return 1
@@ -343,7 +364,7 @@ start() { # thread-id cwd
         failed "this session's container couldn't start. A fresh one may help:  cathouse freshenup $n"; exit 1; }   # Incus may still be starting after a reboot
       networked "$n" || exit 1
     fi
-    identify "$n" "$cwd" || true
+    own_home "$n"; identify "$n" "$cwd" || true
   ) || return 1
   echo "$n"
 }
@@ -372,11 +393,11 @@ run_in() { # thread-id cwd cmd...
 }
 
 clean() {
-  local n tid
+  local n tid running all; all=$(rooms '[.name, (.status | ascii_upcase), .config["user.cathouse.thread"]]') || return 1
   [ ! -e "$DB" ] || sqlite3 -readonly -cmd '.timeout 2000' "$DB" 'select count(*) from orchestration_v2_projection_threads' >/dev/null || { die "cannot read T3 Code's database, nothing changed"; return 1; }
-  while IFS=, read -r n running tid; do
+  while IFS=$'\t' read -r n running tid; do
     [ -n "$tid" ] || continue
-    [ "$running" = RUNNING ] || [[ -e $DB && $tid != *folder:* ]] || continue   # nothing to do, and this runs every minute
+    [ "$running" = RUNNING ] || [[ -e $DB && $tid != folder:* ]] || continue   # nothing to do, and this runs every minute
     (
       exec 9>"$RUN/$n.lock"; flock -n 9 || exit 0   # in use right now
       if [ "$running" != RUNNING ]; then
@@ -389,13 +410,13 @@ clean() {
         q delete -f "$n" && rm -rf "${RUN:?}/$n" "$RUN/$n.seen" && echo "$n: removed"
       elif [ "$running" = RUNNING ] && [ "$busy" = 0 ] && [ "$idle" -ge "$IDLE" ]; then
         halt "$n" && echo "$n: stopped, idle for ${idle}s"
-      elif [ "$running" = RUNNING ] && [[ $tid != *folder:* ]]; then
+      elif [ "$running" = RUNNING ] && [[ $tid != folder:* ]]; then
         # T3 Code can recreate a worktree while its agent is still running.
         cwd=$(incus config get "$n" user.cathouse.cwd </dev/null)
         [ ! -d "$cwd" ] || [ "$(stat -c %d:%i "$cwd")" = "$(cat "$RUN/$n.seen" 2>/dev/null)" ] || sync_mounts "$n" "$cwd" 2>/dev/null   # it may just be stopping
       fi
     ) || true
-  done < <(incus list '^cathouse-[0-9a-f]{12}$' -c n,s,user.cathouse.thread -f csv </dev/null)
+  done <<<"$all"
 }
 
 folder_of() { # session -> the project folder it was started with
@@ -428,16 +449,18 @@ refresh() { # container; keeps the old one until the new one is running
   fi
 }
 lineup() {
-  local n state mem cwd f ports
+  local n state mem cwd f ports all
+  all=$(rooms '[.name, (.status | ascii_downcase) + (if .config["user.cathouse.keep"] == "true" then ", kept on" else "" end),
+    (.state.memory.usage // 0 | if . > 0 then "\(. / 1048576 | floor)MiB" else "-" end), .config["user.cathouse.cwd"] // "-"]') || return 1
   { echo "SESSION|STATE|MEMORY|DEV SERVERS|PROJECT"
     while IFS=$'\t' read -r n state mem cwd; do
+      [ -n "$n" ] || continue
       if [[ $cwd == "$T3_HOME"/worktrees/* ]]; then cwd=${cwd#"$T3_HOME/worktrees/"}; cwd=${cwd%-????????????????}; fi
       cwd=${cwd/#"$HOME"/\~}
       ports=; [[ $state != running* ]] || for f in "$RUN/ports/$n-"*.at; do [ ! -e "$f" ] || ports+="${ports:+ }localhost:$(<"$f")"; done
       echo "$n|$state|$mem|${ports:--}|$cwd"
-    done < <(incus list '^cathouse-[0-9a-f]{12}$' -f json </dev/null | jq -r '.[] | [.name, (.status | ascii_downcase) + (if .config["user.cathouse.keep"] == "true" then ", kept on" else "" end),
-      (.state.memory.usage // 0 | if . > 0 then "\(. / 1048576 | floor)MiB" else "-" end), .config["user.cathouse.cwd"] // "-"] | join("\t")')
-  } | column -t -s '|'
+    done <<<"$all"
+  } | LC_ALL=C.UTF-8 column -t -s '|'
 }
 thread_of() { incus config get "$(name_of "$1")" user.cathouse.thread </dev/null; }
 folder() { # path -> its full path, if it can be shared

@@ -154,7 +154,8 @@ if ! incus snapshot list cathouse-base -c n -f csv </dev/null 2>/dev/null | grep
     apt-get -o Acquire::Retries=5 update -qq
     apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends sudo git curl ca-certificates ripgrep python3 docker.io >/dev/null
     echo "$U ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/cathouse
-    usermod -aG docker "$U"; apt-get clean' </dev/null
+    usermod -aG docker "$U"; apt-get clean
+    echo force-unsafe-io >/etc/dpkg/dpkg.cfg.d/cathouse' </dev/null   # faster installs; a container can be replaced
   incus stop cathouse-base </dev/null
   incus snapshot create cathouse-base ready </dev/null
   trap - ERR
@@ -203,8 +204,7 @@ Environment=CATHOUSE_T3_HOME=$T3_HOME CATHOUSE_T3_PORT=$PORT CLAUDE_CONFIG_DIR=$
 Environment=PI_CODING_AGENT_DIR=$T3_HOME/pi
 EnvironmentFile=$ENVFILE
 WorkingDirectory=$HOME
-# After a restart, a gateway on this computer may take a moment longer. Without it, T3 Code finds no models for some minutes.
-ExecStartPre=/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do for u in "\$\$ANTHROPIC_BASE_URL" "\$\$CATHOUSE_CODEX_URL"; do [ -z "\$\$u" ] || curl -s -o /dev/null -m 2 "\$\$u"; [ \$\$? != 7 ] || { sleep 1; continue 2; }; done; break; done'
+ExecStartPre=-$APP/bin/agent wait
 ExecStart=$T3 serve --base-dir $T3_HOME --host ${CATHOUSE_BIND:-127.0.0.1} --port $PORT --no-browser
 Restart=on-failure
 [Install]

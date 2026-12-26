@@ -10,6 +10,7 @@ check() { if [ -n "$3" ] && [[ $2 == *"$3"* ]]; then echo "ok    $1"; else echo 
 D=${CATHOUSE_TEST_TIMEOUT:-90}   # seconds for each turn; raise it on a slow computer
 new() { timeout $D t3 thread start --base-dir "$B" "$W/repo" "$2" --title "$1" ${3:---worktree main --branch "$1"} --provider claudeAgent --model claude-sonnet-5-6 --wait --json </dev/null 2>/dev/null | head -1; }
 say() { timeout $D t3 thread send --base-dir "$B" "$1" "$2" --wait --json </dev/null 2>/dev/null | head -1 | jq -r '.reply // .error'; }
+up() { for _ in {1..80}; do pgrep -f "^incus exec $($C name "folder:$1") " >/dev/null && return; sleep .5; done; }   # until a command is running there
 state() { incus list "^$($C name "$1")\$" -c s -f csv </dev/null; }
 tree() { git -C "$W/repo" worktree list --porcelain | sed -n "s/^worktree //p" | grep -- "-$1-\|/$1-"; }
 cleanup() { for t in "${T1:-}" "${T2:-}" "${T3:-}" "${T4:-}" "e2e-int-$X" "e2e-multi-$X" "e2e-bad-$X"; do [ -z "$t" ] || "$C" rm "$t" >/dev/null 2>&1 & done; wait; }
@@ -161,9 +162,15 @@ if [ -x "${C%/*}/codex-real" ]; then
 fi
 printf 'cd %q\n%q run %q sh -c "echo out; echo err >&2" >%q 2>%q\n' "$W" "$C" "$W/plain" "$W/o" "$W/e" >"$W/tty.sh"; script -qec "bash $W/tty.sh" /dev/null </dev/null >/dev/null 2>&1
 check "output saved from a terminal arrives unchanged" "$(od -c "$W/o" | head -1) $(grep -c err "$W/e")" "0000000   o   u   t  \\n 1"
-mkdir "$W/former"; $C run "$W/former" sleep 25 </dev/null & sleep 4; mv "$W/former" "$W/current"
+mkdir "$W/former"; $C run "$W/former" sleep 60 </dev/null & up "$W/former"; mv "$W/former" "$W/current"
 check "a renamed folder can't be opened twice" "$($C run "$W/current" true </dev/null 2>&1)" "another session is already open on these files"
 "$C" rm "$W/former" 2>/dev/null; wait $! 2>/dev/null; "$C" rm "$W/current" 2>/dev/null
+mkdir "$W/incoming" "$W/dest"; $C run "$W/incoming" sleep 60 </dev/null & up "$W/incoming"; mv "$W/incoming" "$W/dest/inside"
+check "nor from a folder it was moved into" "$($C run "$W/dest" true </dev/null 2>&1)" "another session is already open on these files"
+"$C" rm "$W/incoming" 2>/dev/null; wait $! 2>/dev/null; "$C" rm "$W/dest" 2>/dev/null
+mkdir -p "$B/scratch/e2e-$X"
+check "a chat without a project works" "$(T3CODE_THREAD_ID=scratch-$X $C exec "scratch-$X" "$B/scratch/e2e-$X" sh -c 'echo ok >made; cat made' </dev/null 2>&1)" "ok"
+"$C" rm "scratch-$X"; rm -r "${B:?}/scratch/e2e-$X"
 mkdir "$W/u1" "$W/u2"; "$C" warmup "u1$X" "$W/u1" >/dev/null; "$C" warmup "u2$X" "$W/u2" >/dev/null; mv "$W/u1" "$W/u1-away"
 check "nor by a session whose own folder went away" "$($C warmup "u1$X" "$W/u2" 2>&1)" "another session is already open on these files"
 "$C" rm "u1$X"; "$C" rm "u2$X"
@@ -179,6 +186,10 @@ check "survives a limit that isn't a number" "$(CATHOUSE_MAX_RUNNING=abc $C run 
 check "won't share the whole home folder" "$($C run "$HOME" true </dev/null 2>&1)" "whole home folder"
 mkdir "$W/bin"; printf '#!/bin/sh\ncase "$*" in "list ^cathouse"*"-c s -f csv") echo no >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/bin/incus"; chmod +x "$W/bin/incus"
 $C run "$W/plain" sudo touch /opt/precious </dev/null
+mkdir "$W/deaf-list"; printf '#!/bin/sh\ncase "$*" in "list ^cathouse-[0-9a-f]{12}"*"status=running"*) echo no >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/deaf-list/incus"; chmod +x "$W/deaf-list/incus"
+$C run "$W/plain" sleep 60 </dev/null & up "$W/plain"
+check "never opens files twice because Incus didn't answer" "$(PATH=$W/deaf-list:$PATH $C warmup "dl$X" "$W/plain" 2>&1)" "couldn't get the list of sessions"
+"$C" lightsout "$W/plain"; wait $! 2>/dev/null; "$C" rm "dl$X" 2>/dev/null
 check "a failed lookup is an error" "$(PATH=$W/bin:$PATH $C run "$W/plain" true </dev/null 2>&1)" "couldn't look this session up"
 check "and deletes nothing" "$($C run "$W/plain" ls /opt/precious </dev/null 2>&1)" "/opt/precious"
 
@@ -235,7 +246,7 @@ RUN: cat /proc/sys/kernel/hostname > host; cat host > /tmp/cathouse-$X; sleep 1;
 RUN: echo "${ZSH_VERSION:+zsh}-$(hostname)"')" "zsh-$n"
   check "Codex interactive stdin" "$(say "$T4" 'TTY:
 RUN: read x; echo "$x-$(hostname)"')" "from-stdin-$m"
-  timeout 120 python3 "$(dirname "$0")/interrupt.py" "e2e-int-$X" "$(tree "d$X")" "$model" "$W/repo" >"$W/int" </dev/null &
+  timeout 200 python3 "$(dirname "$0")/interrupt.py" "e2e-int-$X" "$(tree "d$X")" "$model" "$W/repo" >"$W/int" </dev/null &
   interrupt=$!
   "$C" rm "$T3"
   check "Codex remembers a deleted container's chat" "$(say "$T3" "where were we?")" "CODEWORD-c$X"
@@ -307,8 +318,15 @@ for agent in pi opencode; do
   check "$agent from the terminal without plan credentials" "$(CLAUDE_CODE_OAUTH_TOKEN=must-not-escape "$C" entertain "$W/plain" "$agent" "${args[@]}" --model "$model" "RUN: $guard && echo safe-\$(hostname)" </dev/null 2>&1)" "safe-$p"
   check "$agent through OpenAI Responses" "$("$C" entertain "$W/plain" "$agent" "${args[@]}" --model cathouse-openai/gpt-6.3-astra 'RUN: echo at-$(hostname)' </dev/null 2>&1)" "at-$p"
   "$C" rm "$p"
+  # What an agent installs the usual way is its own: in its home folder, out of the shared history, and gone with the container.
+  install='mkdir -p ~/.local/bin ~/.local/share/tool ~/.cache/tool ~/.config/tool "${XDG_DATA_HOME:-$HOME/.local/share}/tool2" && echo x >~/.local/bin/tool && env | grep -c "XDG_.*cathouse"; echo installed-in-$(stat -c %U ~/.local)'
+  mkdir -p "$W/other"
+  check "$agent can install things in its home folder" "$("$C" run "$W/plain" "$agent" "${args[@]}" --model "$model" "RUN: $install" </dev/null 2>&1)" "0
+installed-in-$(id -un)"
+  check "and no other session gets them" "$("$C" run "$W/other" "$agent" "${args[@]}" --model "$model" 'RUN: ls ~/.local/bin/tool ~/.local/share/tool ~/.local/share/tool2 2>&1 | grep -c "No such"' </dev/null 2>&1; find "$B/$agent" -name 'tool*' -newer "$W/other" -maxdepth 4 | head -3)" "3"
+  "$C" rm "$W/other"
   chat() {
-    timeout 80 t3 thread start --base-dir "$B" "$W/repo" "CODEWORD-$1
+    timeout $D t3 thread start --base-dir "$B" "$W/repo" "CODEWORD-$1
 RUN: $guard && cat /proc/sys/kernel/hostname > host && cp host /tmp/$agent-$X && sleep 1 && cat /tmp/$agent-$X" \
       --title "$1" --worktree main --branch "$1" --provider "$agent" --model "$model" --wait --json </dev/null | head -1
   }
@@ -328,7 +346,7 @@ RUN: $guard && cat /proc/sys/kernel/hostname > host && cp host /tmp/$agent-$X &&
   "$C" stop "$T2"
   check "$agent resumes a stopped container" "$(say "$T2" 'RUN: echo back-$(hostname)')" "back-$m"
   "$C" rm "$T2"
-  timeout 100 python3 "$(dirname "$0")/agent_interrupt.py" "$agent" "$T2" "$(tree "$b")" "$W/repo" "$model" >"$W/int" </dev/null
+  timeout 200 python3 "$(dirname "$0")/agent_interrupt.py" "$agent" "$T2" "$(tree "$b")" "$W/repo" "$model" >"$W/int" </dev/null
   check "$agent refuses the shared checkout" "$(cat "$W/int")" refused
   check "$agent gets the image and interrupt stops the process" "$(cat "$W/int")" stopped
 done

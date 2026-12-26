@@ -161,7 +161,7 @@ cathouse visit ~/code/my-app
 
 If an agent starts a dev server, open it in your browser as usual. When two sessions use the same port, the
 second gets the next free one. `cathouse lineup` shows each session's addresses. This covers ports 1024 to
-32767, where dev servers normally are.
+32767, where dev servers normally are. On a Mac, the addresses run from 3800 to 3849.
 
 ## The morning after
 
@@ -189,6 +189,8 @@ running command, a preview in use or an `overnight` keeps one going.
 
 <br>
 
+- What a session can see is decided when it's made, and again when you freshen it: the whole Git repository its
+  folder is in, or just the folder.
 - Sessions in the same project share its Git branches and settings, as Git worktrees normally do.
 - Repositories made with `git clone --shared` don't work in a session, because their files are elsewhere.
 - On a Mac, Docker Desktop needs a paid plan at larger companies, and only projects inside your home folder work.
@@ -221,7 +223,8 @@ chat gets its own container automatically, and they all show up as a single mach
 2. In T3 Code, open **Settings → Environments → Add environment** and paste the link. It shows up under your
    computer's name.
 3. Press **Ctrl+K**, choose **Add project → Git URL** and paste a repo's address.
-4. Say something. The chat gets its own Git worktree and container, and starts working.
+4. Say something. The chat gets its own Git worktree and container, and starts working. Chats without a
+   project work too, in a folder of their own.
 
 Archive or delete a chat and its container goes. A deleted chat disappears from T3 Code, but the agent's own
 transcript stays in `~/.t3-cathouse` with the others. T3 Code asks separately whether to delete the chat's
@@ -238,8 +241,8 @@ worktree.
   checkout is refused.
 - Use the providers the installer sets up. Ones you add yourself can bypass cathouse.
 - Push from the app's Git menu. The file viewer, Git actions and browser run outside the containers.
-- Codex chats don't get automatic titles or branch names, and T3 Code warns that it couldn't rename the
-  branch. That's harmless.
+- With Codex installed, T3 Code uses it for automatic titles and branch names. That doesn't work here, so it
+  warns that it couldn't rename the branch. It's harmless.
 - If your router or proxy started after T3 Code, Pi and OpenCode have no models at first. They come back by
   themselves within about five minutes while T3 Code is open, or at once with **Refresh provider status** in T3 Code's settings.
 - Cleanup reads T3 Code's internal database, and the wrappers rely on how T3 Code talks to each

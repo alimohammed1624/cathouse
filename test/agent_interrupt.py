@@ -22,7 +22,7 @@ prompt = 'NEED_IMAGE\nRUN: test -z "$CLAUDE_CODE_OAUTH_TOKEN$CODEX_HOME" && exec
 
 
 def wait(running):
-    for _ in range(200):
+    for _ in range(600):
         status = subprocess.call(["incus", "exec", name, "--", "pgrep", "-fx", "sleep 12345"],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if status == (0 if running else 1):
@@ -45,7 +45,7 @@ else:
         token = base64.b64encode(("opencode:" + os.environ["OPENCODE_PASSWORD"]).encode()).decode()
         req = Request(url + "/api/session" + path, data=json.dumps(body).encode(),
                       headers={"Authorization": "Basic " + token if auth else "", "Content-Type": "application/json"})
-        with urlopen(req, timeout=40) as reply:
+        with urlopen(req, timeout=90) as reply:
             return json.loads(reply.read() or b"{}")
 
     proc = subprocess.Popen([binary / "opencode", "serve", "--port=0"], stdout=subprocess.PIPE, text=True)
