@@ -77,8 +77,8 @@ term() { python3 -I -c 'import os, pty, sys, time
 pid, end = pty.fork()
 if not pid: os.execvp("sh", ["sh", "-c", sys.argv[2]])
 time.sleep(float(sys.argv[1])); os.close(end)' "$@"; }   # seconds before its window is closed, command
-term 15 "'$C' run '$W/plain' claude -p 'RUN: echo piped' --dangerously-skip-permissions | cat >'$W/piped'"
-check "output can be piped from a terminal" "$(cat "$W/piped")" "piped"
+term 15 "'$C' run '$W/plain' claude -p 'RUN: echo piped' --dangerously-skip-permissions 2>&1 | cat >'$W/piped'"
+check "output can be piped from a terminal, without waiting for input" "[$(head -1 "$W/piped")" "[RESULT: piped"
 TERM=nosuch LANG=xx_YY.UTF-8 term 5 "'$C' run '$W/plain' sh -c 'echo \$TERM \$LANG >known'"
 check "an unknown terminal and language are replaced" "$(cat "$W/plain/known")" "xterm-256color C.UTF-8"
 term 5 "'$C' visit '$W/plain'"; "$C" clean >/dev/null
