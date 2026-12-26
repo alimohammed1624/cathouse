@@ -6,7 +6,7 @@ state=$(docker inspect -f '{{.State.Running}}' cathouse 2>/dev/null) || {
   exit 1
 }
 [ "$state" = true ] || docker start cathouse >/dev/null || exit 1
-user=$(id -un); run=/run/user/$(id -u); job=$run/mac-$$
+user=$(id -un); run=/run/user/$(id -u); job=/dev/shm/cathouse-$$   # always there, even while the Linux side starts
 case $PWD/ in "$HOME"/*) dir=$PWD ;; *) dir=/ ;; esac   # only the home folder is shared, so elsewhere a relative path can't be found
 case ${1:-} in
   run|entertain|shell|visit|exec) [ -t 0 ] && [ -t 1 ] && opts=-it || opts=-i ;;
