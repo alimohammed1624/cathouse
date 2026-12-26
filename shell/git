@@ -9,7 +9,14 @@ done
 # An alias of your own can stand for it too.
 words=("${args[i]:-}")
 for _ in 1 2 3 4 5; do
-  [ -n "${words[0]}" ] && [ "${words[0]}" != worktree ] && to=$(/usr/bin/git "${args[@]:0:i}" config --get "alias.${words[0]}" 2>/dev/null) && [[ $to != !* ]] || break
+  [ -n "${words[0]}" ] && [ "${words[0]}" != worktree ] && to=$(/usr/bin/git "${args[@]:0:i}" config --get "alias.${words[0]}" 2>/dev/null) || break
+  # Git runs shell aliases with its own git first on PATH. Don't guess how
+  # shell commands, quoted arguments or extra global options will expand.
+  if [[ $to == *worktree* && ! $to =~ ^worktree([[:blank:]]+[a-zA-Z0-9._/-]+)*$ ]]; then
+    echo "cathouse: run this worktree alias outside the container, or use git worktree directly." >&2
+    exit 1
+  fi
+  [[ $to != !* ]] || break
   read -ra to <<<"$to"; words=("${to[@]}" "${words[@]:1}")
 done
 if [ "${words[0]}" = worktree ]; then

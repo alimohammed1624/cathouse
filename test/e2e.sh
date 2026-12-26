@@ -412,6 +412,12 @@ check "and removing one that's here still works" "$($C run "$W/suffix" sh -c 'cd
 git -C "$W/suffix" worktree add -q -b old "$W/-old"; mkdir "$W/suffix/-old" "$W/suffix/docs"; git -C "$W/suffix" worktree add -q "$W/docs"; git -C "$W/suffix" config alias.wt worktree
 $C run "$W/suffix" sh -c 'git worktree remove -- -old; git wt remove docs; git wt prune' </dev/null >/dev/null 2>&1
 check "not with a dash in front, nor through an alias" "$(git -C "$W/-old" status --short --branch 2>&1) $(git -C "$W/docs" status --short --branch 2>&1)" "## old ## docs"
+echo staged >"$W/docs/src/x"; git -C "$W/docs" add src/x; echo draft >"$W/docs/src/x"
+git -C "$W/suffix" config alias.wt '-c color.ui=always worktree'
+git -C "$W/suffix" config alias.tidy '!git worktree prune -v && git branch --merged'
+git -C "$W/suffix" config alias.quoted '"worktree" prune'
+$C run "$W/suffix" sh -c 'git wt prune; git tidy; git quoted' </dev/null >/dev/null 2>&1
+check "worktree shortcuts preserve another session's index and draft" "$(git -C "$W/docs" show :src/x) $(cat "$W/docs/src/x")" "staged draft"
 "$C" rm "$W/suffix"
 mkdir "$W/bare"; t3 project add --base-dir "$B" "$W/bare" </dev/null >/dev/null
 check "chats can't share a project without Git" "$(timeout $D t3 thread start --base-dir "$B" "$W/bare" hello --title "bare$X" --provider claudeAgent --model claude-sonnet-5-6 --wait --json </dev/null 2>/dev/null | head -1)" "isn't a Git repository"
