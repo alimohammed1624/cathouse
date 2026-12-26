@@ -245,6 +245,7 @@ if ARGS[:1] != ["app-server"]:
     sys.exit("cathouse: Codex chat commands require an app-server thread")
 # Without an address, Codex uses its own login from the shared CODEX_HOME.
 if url := os.getenv("CATHOUSE_CODEX_URL"):
+    url = re.sub(r"(?i)^(https?://)(localhost|0\.0\.0\.0)(?=[:/]|$)", r"\1localhost", url)   # as cathouse does
     if not os.getenv("CATHOUSE_CODEX_KEY"):
         os.environ["CATHOUSE_CODEX_KEY"] = "none"   # some gateways need no key, but Codex does
     ARGS += ["-c", 'model_provider="cathouse"', "-c",

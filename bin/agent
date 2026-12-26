@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Run the installed Pi or OpenCode with cathouse's own history and API settings."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 env = os.environ
 here = Path(__file__).parent
@@ -18,14 +19,18 @@ agent = Path(__file__).name
 local = agent == "agent"  # host discovery
 if local:
     agent = sys.argv.pop(1)
-for key in ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+for key in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
     env.pop(key, None)
+for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+    if env.get(key, "").startswith("sk-ant-oat"):   # a Claude plan's, wherever it was put
+        del env[key]
 # Under its usual name, a gateway's key would also be used, and sent, by the agent's own Anthropic provider.
 if token := env.pop("ANTHROPIC_AUTH_TOKEN", None):
     env["CATHOUSE_ANTHROPIC_KEY"] = token
 gateway = env.pop("ANTHROPIC_BASE_URL", "")
-if gateway and not token and not env.get("ANTHROPIC_API_KEY"):
-    env["CATHOUSE_ANTHROPIC_KEY"] = "none"   # some gateways need no key, but the agents want one
+if gateway:
+    key = env.pop("ANTHROPIC_API_KEY", None)
+    env["CATHOUSE_ANTHROPIC_KEY"] = token or key or "none"   # some gateways need no key, but the agents want one
 if env.get("CATHOUSE_CODEX_URL") and not env.get("CATHOUSE_CODEX_KEY"):
     env["CATHOUSE_CODEX_KEY"] = "none"
 
@@ -37,6 +42,12 @@ def reachable(url):
     if local and os.path.exists("/etc/cathouse-mac"):
         return re.sub(r"^(https?://)(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)", r"\1host.docker.internal", url)
     return url
+
+
+class SameAddress(HTTPRedirectHandler):   # a key never follows a redirect to somewhere else
+    def redirect_request(self, request, *args):
+        if urlsplit(args[-1]).netloc == urlsplit(request.full_url).netloc:
+            return super().redirect_request(request, *args)
 
 
 def gateways():
@@ -55,7 +66,7 @@ def gateways():
             url = url.removesuffix("/v1") + "/v1"
         request = Request(reachable(url) + "/models", headers={"Authorization": "Bearer " + env[token], "Host": urlsplit(url).netloc})   # some check the name
         try:
-            with urlopen(request, timeout=4) as response:
+            with build_opener(SameAddress).open(request, timeout=4) as response:
                 ids = [m["id"] for m in json.load(response)["data"] if m.get("id")]
         except (OSError, ValueError, KeyError, TypeError) as error:
             ids = []
@@ -69,6 +80,13 @@ def gateways():
             yield provider, url, token, ids
 
 
+def bound(token, url):
+    """The key under a name that only fits its address, because all sessions share Pi's models.json and each has its own key."""
+    name = token + "_" + hashlib.sha256(url.encode()).hexdigest()[:8]
+    env[name] = env[token]
+    return name
+
+
 def pi_models(root):
     # Pi has one models.json. Only maintain providers using our key references.
     generated = {}
@@ -77,7 +95,7 @@ def pi_models(root):
         generated["cathouse-" + provider] = dict(
             baseUrl=url.removesuffix("/v1") if anthropic else url,
             api="anthropic-messages" if anthropic else "openai-responses",
-            apiKey="$" + token, authHeader=True,
+            apiKey="$" + bound(token, url), authHeader=True,
             models=[dict(id=i, input=["text", "image"]) for i in ids])
     path = root / "models.json"
     with (root / ".models.lock").open("a") as lock:
@@ -89,7 +107,7 @@ def pi_models(root):
         providers = config.setdefault("providers", {})
         for name, tokens in (("anthropic", ("$CATHOUSE_ANTHROPIC_KEY", "$ANTHROPIC_AUTH_TOKEN")), ("openai", ("$CATHOUSE_CODEX_KEY",))):
             key = "cathouse-" + name
-            if key in providers and providers[key].get("apiKey") not in tokens:
+            if key in providers and not str(providers[key].get("apiKey")).startswith(tokens):
                 continue
             if key in generated:
                 providers[key] = generated[key]
@@ -121,7 +139,8 @@ def direct_model():
 
 
 def favourite(ids):
-    return max(ids, key=lambda i: ("sonnet" in i, "claude" in i, i))
+    other = r"embed|whisper|tts|audio|realtime|transcri|image|dall-e|sora|moderation|rerank"   # not for chatting
+    return max(ids, key=lambda i: (not re.search(other, i.lower()), "sonnet" in i, "claude" in i, i))
 
 
 def given(*options):
@@ -172,8 +191,11 @@ if args != ["--version"]:
     for file in places["config"].glob("*.json*"):
         chosen += re.findall(r'"model"\s*:\s*"([^"/]+)/', file.read_text())
     found = list(gateways())
-    # A model from a gateway that's gone is no choice at all.
-    chosen = [c for c in chosen if not c.startswith("cathouse-") or c in ["cathouse-" + f[0] for f in found]]
+    logins = places["data"] / "auth.json"
+    logins = json.loads(logins.read_text() or "{}") if logins.is_file() else {}
+    # A model from a gateway or key that's gone is no choice at all.
+    gone = {name for name in ("anthropic", "openai") if name not in logins and not env.get(name.upper() + "_API_KEY")}
+    chosen = [c for c in chosen if c not in gone and (not c.startswith("cathouse-") or c in ["cathouse-" + f[0] for f in found])]
     for provider, url, token, ids in found:
         config.setdefault("providers", {}).setdefault("cathouse-" + provider, dict(
             name="cathouse " + provider, package="@ai-sdk/" + provider, env=[token],
@@ -189,9 +211,8 @@ if args != ["--version"]:
             "cathouse: couldn't get a list of models with your API key, and OpenCode would use a free one hosted by someone else "
             "instead. Check the key with  cathouse frontdesk  or choose a model with --model")
     elif configured and not found and not own_key:
-        logins = places["data"] / "auth.json"
         # T3 Code would list only those free models, until the server is started again. This way it asks again.
-        serving = args[:1] == ["serve"] and not (logins.is_file() and json.loads(logins.read_text() or "{}"))
+        serving = args[:1] == ["serve"] and not logins
         if serving or started and not chosen:
             sys.exit("cathouse: your gateway gave no models, and OpenCode would use a free one hosted by someone else instead. "
                      "Check that the gateway is running, and its address and key with  cathouse frontdesk")

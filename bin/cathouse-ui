@@ -129,6 +129,8 @@ def save_model(data):
         return
     if method == "plan" and not claude:
         raise Problem("Sign in with ChatGPT first.")
+    if method == "gateway" and isinstance(data.get("url"), str):   # some proxies print the second as their address
+        data["url"] = re.sub(r"(?i)^(https?://)(localhost|0\.0\.0\.0)(?=[:/]|$)", r"\1localhost", data["url"])
     if method == "gateway" and not key:   # keep the key for the same address, and never send it to another
         env = settings()
         address, saved = (env.get(CLAUDE[2]), env.get(CLAUDE[3])) if claude else (env.get(CODEX[0]), env.get(CODEX[1]))
@@ -136,6 +138,10 @@ def save_model(data):
         key = data["key"] = saved if same and saved else "none"
     if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,4096}", key) or any(c in key for c in "'\"\\"):
         raise Problem("Enter a key or token on one line, without spaces, quotes or backslashes.")
+    if claude and method == "api" and key.startswith("sk-ant-oat"):
+        raise Problem("That’s a setup token for a Claude plan, not an API key. Choose Claude plan, then “Use a setup token instead”.")
+    if method == "plan" and key.startswith("sk-ant-api"):
+        raise Problem("That’s an API key, not a setup token. Choose Anthropic API key instead.")
     url = OPENAI
     if method == "gateway":
         url = data.get("url")

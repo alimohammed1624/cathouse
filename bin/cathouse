@@ -70,6 +70,9 @@ def load_settings():
     for key, value in saved.items():
         if not key.startswith("CATHOUSE_") or not env.get(key):
             env[key] = value
+    for key in ("ANTHROPIC_BASE_URL", "CATHOUSE_CODEX_URL"):   # some proxies print 0.0.0.0 as their address
+        if env.get(key):
+            env[key] = re.sub(r"(?i)^(https?://)(localhost|0\.0\.0\.0)(?=[:/]|$)", r"\1localhost", env[key])
     # Many gateways on your own computer need no key, but agents insist on sending one.
     if env.get("ANTHROPIC_BASE_URL") and not env.get("ANTHROPIC_AUTH_TOKEN") and not env.get("ANTHROPIC_API_KEY"):
         env["ANTHROPIC_AUTH_TOKEN"] = "none"
@@ -463,7 +466,12 @@ def sync_gateways(room):
             room.detach(device)
     for device, options in wanted.items():
         if device not in room.devices:
-            room.attach(device, "proxy", **options)
+            try:
+                room.attach(device, "proxy", **options)
+            except IncusError as error:
+                if "address already in use" not in str(error):
+                    raise
+                raise Failure(f"something in this session already uses port {options['listen'].rpartition(':')[2]}, which your gateway needs. Stop it, or use:  cathouse freshenup {room.name}")
 
 
 # ---- T3 Code's database, which is only ever read
@@ -706,6 +714,22 @@ PASSED_ON = re.compile(r"CODEX_HOME|CODEX_INTERNAL_ORIGINATOR_OVERRIDE|CATHOUSE_
                        r"|ANTHROPIC_.*|CLAUDE_.*|CLAUDECODE|T3CODE_(THREAD_ID|PROJECT_ROOT|WORKTREE_PATH)|(MCP|DISABLE|ENABLE|MAX)_.*|LANG|TERM|COLORTERM")
 
 
+def approve(key):
+    """Claude Code asks before using an API key, and recommends not to. Saving it here was the answer."""
+    path = Path(T3_HOME, "claude/.claude.json")
+    try:
+        config = json.loads(path.read_text()) if path.exists() else {}
+    except ValueError:
+        return   # Claude Code repairs its own file
+    answers = config.setdefault("customApiKeyResponses", {})
+    if key[-20:] not in answers.setdefault("approved", []):
+        answers["approved"].append(key[-20:])
+        answers["rejected"] = [other for other in answers.get("rejected", []) if other != key[-20:]]
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as file:
+            json.dump(config, file, indent=2)
+        os.replace(file.name, path)
+
+
 def run_in(thread, path, *command):
     agent = os.path.basename(command[0])
     room = start(thread, path, {"pi": "api", "opencode": "api", "codex": "plan", "claude": "plan"}.get(agent))
@@ -713,8 +737,10 @@ def run_in(thread, path, *command):
     if room.about.get("profile") == "api":
         if os.access(BIN / "pi-real", os.X_OK):
             env["CATHOUSE_PI_ENTRY"] = os.path.realpath(BIN / "pi-real")
-        for key in ("CLAUDE_CODE_OAUTH_TOKEN", "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+        for key in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN", "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
             env.pop(key, None)
+    elif env.get("ANTHROPIC_API_KEY"):
+        approve(env["ANTHROPIC_API_KEY"])
     # Settings go through a private file, because command-line arguments are visible to other users.
     with tempfile.NamedTemporaryFile("w", dir=RUN / room.name, prefix="env.", delete=False, errors="surrogateescape") as file:
         file.writelines(f"export {key}={shlex.quote(value)}\n" for key, value in env.items() if PASSED_ON.fullmatch(key))

@@ -33,6 +33,7 @@ secret() { # reads in a subshell, as the trap would otherwise wait for Enter
 save() { [ -z "$2" ] || { [ -z "$(tail -c 1 "$env" 2>/dev/null)" ] || echo >>"$env"; printf '%s=%s\n' "$1" "$2" >>"$env"; }; }
 gateway() { # may already have one, from the question before
   [ -z "${url:-}" ] && ask "Address, such as http://localhost:8317: " || ask "Address (Enter for $url as well): "
+  until case $REPLY in ""|http://?*|https://?*) ;; *) false ;; esac; do ask "It has to start with http:// or https://. Address: "; done
   [ -n "$REPLY" ] || return 0
   url=${REPLY%/}; url=${url%/v1}; secret "Key (Enter if it needs none): "; key=${REPLY:-none}
 }
@@ -320,7 +321,11 @@ main() {
       ask "Choose: "
       case $REPLY in
         1) have claude || die "The Claude plan needs Claude Code."; sign_in claude auth login --claudeai ;;
-        2) secret "API key: "; save ANTHROPIC_API_KEY "$REPLY" ;;
+        2) secret "API key: "
+          case $REPLY in
+            sk-ant-oat*) say "That's a setup token for a Claude plan, so only Claude Code will use it."; save CLAUDE_CODE_OAUTH_TOKEN "$REPLY" ;;
+            *) save ANTHROPIC_API_KEY "$REPLY" ;;
+          esac ;;
         3) gateway; save ANTHROPIC_BASE_URL "${url:-}"; save ANTHROPIC_AUTH_TOKEN "${key:-}" ;;
       esac
     fi
