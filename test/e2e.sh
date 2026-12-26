@@ -316,7 +316,7 @@ if [ -x "${C%/*}/opencode-real" ]; then
   check "OpenCode never falls back to a stranger's model" "$(CATHOUSE_ENV=$W/deaf CATHOUSE_CODEX_URL=http://127.0.0.1:9/v1 $C run "$W/plain" opencode run hello </dev/null 2>&1)" "your gateway gave no models"
   mkdir -p "$B/opencode/state/$p/opencode"; echo '{"recent":[{"providerID":"cathouse-anthropic","modelID":"claude-sonnet-5-6"}]}' >"$B/opencode/state/$p/opencode/model.json"
   check "not even with one of its models remembered" "$(CATHOUSE_ENV=$W/deaf CATHOUSE_CODEX_URL=http://127.0.0.1:9/v1 $C run "$W/plain" opencode run hello </dev/null 2>&1)" "your gateway gave no models"
-  grep -vE '^(ANTHROPIC|CATHOUSE_CODEX)_' "$HOME/.config/cathouse/env" >"$W/direct"; echo CATHOUSE_CODEX_KEY=sk-not-real >>"$W/direct"
+  grep -vE '^(ANTHROPIC|CATHOUSE_CODEX)_' "$HOME/.config/cathouse/env" >"$W/direct"; printf 'CATHOUSE_CODEX_URL=https://api.openai.com/v1\nCATHOUSE_CODEX_KEY=sk-not-real\n' >>"$W/direct"
   sed '/^ANTHROPIC_AUTH_TOKEN/d; /^CATHOUSE_CODEX/d' "$HOME/.config/cathouse/env" >"$W/keyless"; rm -rf "$B/opencode/state"
   check "OpenCode uses a gateway that needs no key" "$(env -u CATHOUSE_CODEX_URL -u CATHOUSE_CODEX_KEY CATHOUSE_ENV="$W/keyless" "$C" run "$W/plain" opencode run --auto 'RUN: echo keyless-works' </dev/null 2>&1)" "keyless-works"
   direct() { env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN CATHOUSE_ENV="$W/direct" CATHOUSE_CODEX_URL=https://api.openai.com/v1 CATHOUSE_CODEX_KEY=sk-not-real "$C" run "$W/plain" "$@" </dev/null 2>&1; }
@@ -404,6 +404,22 @@ if [ -x "${C%/*}/pi-real" ]; then
   check "a failed command's sign-in never reaches the other kind of agent" "$left $(ls "$XDG_RUNTIME_DIR/cathouse/$f" | grep -c '^env')" "1 0"
 fi
 "$C" rm "$W/cut"
+# Two projects' worth of ways to reach somebody else's things.
+mkdir "$W/suffix"; git -C "$W/suffix" init -q -b main; mkdir "$W/suffix/src"; echo x >"$W/suffix/src/x"; git -C "$W/suffix" add .; git -C "$W/suffix" -c user.name=t -c user.email=t@example.invalid commit -qm x
+git -C "$W/suffix" worktree add -q "$W/src"; git -C "$W/suffix" worktree add -q "$W/suffix/own"
+check "a folder's name can't stand for another session's worktree" "$($C run "$W/suffix" git worktree remove src </dev/null 2>&1; git -C "$W/src" status --short --branch)" "## src"
+check "and removing one that's here still works" "$($C run "$W/suffix" sh -c 'cd src && git worktree remove ../own && echo removed' </dev/null 2>&1; ls -d "$W/suffix/own" 2>&1)" "removed"
+"$C" rm "$W/suffix"
+mkdir "$W/bare"; t3 project add --base-dir "$B" "$W/bare" </dev/null >/dev/null
+check "chats can't share a project without Git" "$(timeout $D t3 thread start --base-dir "$B" "$W/bare" hello --title "bare$X" --provider claudeAgent --model claude-sonnet-5-6 --wait --json </dev/null 2>/dev/null | head -1)" "isn't a Git repository"
+printf 'CATHOUSE_CODEX_URL=http://127.0.0.1:9/v1\nCATHOUSE_CODEX_KEY=saved-key\n' >"$W/pair"
+pair() { env -u CATHOUSE_CODEX_URL -u CATHOUSE_CODEX_KEY CATHOUSE_ENV="$W/pair" "$@" "$C" run "$W/plain" sh -c 'echo "[$CATHOUSE_CODEX_URL $CATHOUSE_CODEX_KEY]"' </dev/null 2>/dev/null; }
+check "a saved key never goes to an address from elsewhere" "$(pair CATHOUSE_CODEX_URL=http://127.0.0.1:7/v1)" "[http://127.0.0.1:7/v1 none]"
+check "nor another key to the saved address" "$(pair CATHOUSE_CODEX_KEY=other-key)" "[http://127.0.0.1:9/v1 saved-key]"
+new "own$X" "CODEWORD-own$X" >"$W/a"; T1=$(jq -r .threadId "$W/a"); printf 'sleep 12; echo finished >/tmp/finished\n' | $C visit "$T1" >/dev/null 2>&1 & sleep 7
+CATHOUSE_IDLE=3 "$C" clean >/dev/null 2>&1; wait $!
+check "your own command keeps a chat's container going" "$($C run "$W/plain" true </dev/null; incus exec "$($C name "$T1")" -- cat /tmp/finished </dev/null 2>&1)" "finished"
+"$C" rm "$T1"; T1=
 # What the page asks for is only done to the container it showed.
 mkdir "$W/shown"; $C run "$W/shown" true </dev/null
 check "the page can't act on a container that was replaced" "$(CATHOUSE_EXPECT=another $C checkout "$W/shown" 2>&1 | grep -c "in the meantime"; $C lineup | grep -c /shown)" "1

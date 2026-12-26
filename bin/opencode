@@ -71,7 +71,8 @@ def owner(path, query, body):
         if len(match) == 1:
             return match[0][0], directory
     raise StartupError("cathouse: " + ("several chats use this folder. Start this one in a new worktree." if chats else
-                       "this session uses the project's own checkout, which others would share. Start it in a new worktree."))
+                       "this session uses the project's own checkout, which others would share. Start it in a new worktree." if (Path(directory) / ".git").exists() else
+                       "this project isn't a Git repository, so its chats would share the same files. To give each its own copy, run  git init  in it, commit, and start a new chat."))
 
 
 class GuestConnection(http.client.HTTPConnection):

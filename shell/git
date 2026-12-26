@@ -10,11 +10,13 @@ if [ "${args[i]:-}" = worktree ]; then
   case ${args[i + 1]:-} in
     prune) echo "cathouse: the project's other worktrees can't be seen from this container, so nothing was pruned. Run this outside it." >&2; exit ;;
     remove|move)
-      for path in "${args[@]:i + 2}"; do
-        [[ $path == -* ]] && continue
-        (for place in "${there[@]}"; do cd "$place" || exit; done 2>/dev/null; [ -e "$path" ]) && break
-        echo "cathouse: $path can't be seen from this container. Run this outside it." >&2; exit 1
+      for ((n = i + 2; n < ${#args[@]}; n++)); do
+        [[ ${args[n]} == -* ]] && continue
+        # Git also takes the end of a path, so a folder here called src could mean another session's worktree. The full path can't.
+        full=$(exec 2>/dev/null; for place in "${there[@]}"; do cd "$place" || exit; done; cd "${args[n]}" && [ -f .git ] && pwd -P) || {
+          echo "cathouse: there's no worktree at ${args[n]} that this container can see. Run this outside it." >&2; exit 1; }
+        args[n]=$full; break
       done ;;
   esac
 fi
-exec /usr/bin/git "$@"
+exec /usr/bin/git "${args[@]}"

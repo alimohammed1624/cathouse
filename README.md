@@ -240,7 +240,7 @@ worktree.
 - Dev servers show up under the chat that started them. If two chats use the same port, the second
   gets the next free number, so go by what the app shows rather than what the agent says.
 - Each chat needs its own worktree, which is the default. A chat set to use the project's current
-  checkout is refused.
+  checkout is refused, and so is one in a project that isn't a Git repository.
 - Use the providers the installer sets up. Ones you add yourself can bypass cathouse.
 - Push from the app's Git menu. The file viewer, Git actions and browser run outside the containers. On a Mac,
   push a chat's branch from the Mac instead, as the menu has no access to your GitHub login there.

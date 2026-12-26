@@ -67,6 +67,11 @@ def load_settings():
         for key in list(env):
             if re.match(r"ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$|CLAUDE_CODE_USE_", key) and not key.endswith("_MODEL"):
                 del env[key]
+    codex = ("CATHOUSE_CODEX_URL", "CATHOUSE_CODEX_KEY")   # an address and its key come from the same place, or neither does
+    if env.get(codex[0]):
+        saved = {key: value for key, value in saved.items() if key not in codex}
+    elif any(saved.get(key) for key in codex):
+        env.pop(codex[1], None)
     for key, value in saved.items():
         if not key.startswith("CATHOUSE_") or not env.get(key):
             env[key] = value
@@ -506,6 +511,13 @@ def commands(name):
     return found
 
 
+def by_hand(args):
+    """Whether it's somebody's own command or terminal, and not an agent that T3 Code keeps ready between turns."""
+    with contextlib.suppress(ValueError, IndexError):
+        return b"-t" in args[3:5] or os.path.basename(args[args.index(b"cathouse") + 3]) not in (b"claude", b"codex", b"pi", b"opencode")
+    return True
+
+
 def activity(room):
     """How long it has been idle in seconds, or None while it's busy; and what T3 Code knows about it."""
     used = RUN / room.name / "used"
@@ -515,7 +527,7 @@ def activity(room):
             used.touch()
     quiet = time.time() - used.stat().st_mtime if used.exists() else 0
     busy = known["busy"] if known else bool(running)
-    if busy or any(b"-t" in args[3:5] for args in running) or room.about.get("keep") == "true":   # working, an open terminal, or kept on
+    if busy or any(map(by_hand, running)) or room.about.get("keep") == "true":   # working, something of your own, or kept on
         return None, known
     return min(quiet, known["idle"]) if known and used.exists() else known["idle"] if known else quiet, known
 
@@ -586,9 +598,9 @@ def own_checkout(scope, thread, cwd):
         return False
     if os.path.isdir(scope + "/.git"):
         return True
-    # A project can itself be a worktree, which looks the same as one made for a chat.
+    # A project can itself be a worktree, which looks the same as one made for a chat, or no repository at all.
     known = chat(thread)
-    return bool(known and known["project"]) and os.path.exists(scope + "/.git") and os.path.realpath(known["project"]) == os.path.realpath(cwd)
+    return bool(known and known["project"]) and os.path.realpath(known["project"]) == os.path.realpath(cwd)
 
 
 def boot(room):
@@ -643,7 +655,7 @@ def start(thread, path, profile=None, fresh=False, is_chat=None):
                 incus("copy", BASE, name, *(part for key, value in about.items() for part in ("-c", f"user.cathouse.{key}={value}")), "-c", "boot.autostart=false",
                       "-c", "limits.cpu=" + (env.get("CATHOUSE_CPU") or "2"), "-c", "limits.memory=" + (env.get("CATHOUSE_MEM") or "2GiB"), timeout=900)
             except IncusError as error:
-                if not incus("snapshot", "list", "cathouse-base", "-c", "n", "-f", "csv").strip():
+                if look("cathouse-base") is None or not incus("snapshot", "list", "cathouse-base", "-c", "n", "-f", "csv").strip():
                     raise Failure("setup didn't finish. Run the cathouse installer again.")
                 raise failed("couldn't make a container for this session.", error)
         try:
@@ -666,7 +678,7 @@ def start(thread, path, profile=None, fresh=False, is_chat=None):
                 # Claude and Codex get different folders from Pi and OpenCode, so they can't use one container at the same time.
                 if profile != was and (working := commands(name)):
                     # T3 Code keeps a chat's last agent around after its turn, so that one can go.
-                    if not is_chat or any(b"-t" in args[3:5] for args in working) or (chat(thread) or {"background": True})["background"]:
+                    if not is_chat or any(map(by_hand, working)) or (chat(thread) or {"background": True})["background"]:
                         raise Failure("another agent or a terminal is still open in this session. Close it first, or give each agent its own Git worktree.")
                     halt(room)
                 # A session keeps its folder. Only T3 Code moves a chat to another worktree, or somebody a project to another place.
@@ -709,6 +721,8 @@ def start(thread, path, profile=None, fresh=False, is_chat=None):
 
 def refuse_checkout(scope, thread, cwd):
     if own_checkout(scope, thread, cwd):
+        if not os.path.exists(scope + "/.git"):
+            raise Failure("this project isn't a Git repository, so its chats would share the same files. To give each its own copy, run  git init  in it, commit, and start a new chat.")
         raise Failure("this session uses the project's own checkout, which others would share. Start it in a new worktree."
                       + ("" if env.get("T3CODE_THREAD_ID") else " Or leave out the name:  cathouse warmup <folder>"))
 
