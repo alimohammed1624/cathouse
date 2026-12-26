@@ -66,7 +66,7 @@ systemctl --user reset-failed 'cathouse*' 2>/dev/null || true
 if command -v incus >/dev/null 2>&1; then
   for name in $(incus list '^cathouse-(old-)?[0-9a-f]{12}$|^cathouse-base$' -c n -f csv </dev/null); do incus delete -f "$name" </dev/null; done
 fi
-rm -rf "$HOME/.local/share/cathouse" "$HOME/.config/cathouse" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cathouse"
+rm -rf "$HOME/.local/share/cathouse" "$HOME/.config/cathouse" "$HOME/.cache/cathouse" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cathouse"
 rm -f "$HOME/.local/bin/cathouse"
 for d in $KEYS; do rm -rf "${T3_HOME:?}/$d"; done
 if [ "$history" = 1 ]; then

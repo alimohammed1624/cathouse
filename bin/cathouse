@@ -137,14 +137,8 @@ mounts_for() { # cwd container -> lines of: device, source, path in container, r
     local real; real=$(readlink -f "$CODEX")
     mkdir -p "$T3_HOME/codex" || return 1
     printf 'codex\t%s\t%s\tfalse\n' "$T3_HOME/codex" "$T3_HOME/codex"
-    printf 'codexcli\t%s\t/usr/local/bin/codex\ttrue\n' "$real"
-    local bundle=${real%/bin/codex}
-    if [ -d "$bundle/codex-resources" ]; then
-      printf 'codexres\t%s\t/usr/local/codex-resources\ttrue\n' "$bundle/codex-resources"
-    fi
-    if [ -f "$bundle/bin/codex-code-mode-host" ]; then
-      printf 'codexmode\t%s\t/usr/local/bin/codex-code-mode-host\ttrue\n' "$bundle/bin/codex-code-mode-host"
-    fi
+    printf 'codexcli\t%s\t/usr/local/bin/codex\ttrue\n' "$(dirname "$BIN")/shell/codex"
+    printf 'codexpkg\t%s\t/usr/local/codex\ttrue\n' "${real%/bin/codex}"   # with the helpers beside it
   fi
   [ ! -x "$CLAUDE" ] || printf 'cli\t%s\t/usr/local/bin/claude\ttrue\n' "$(readlink -f "$CLAUDE")"
 }
@@ -182,10 +176,10 @@ sync_mounts() { # container cwd
 # Agents commit as you. This is Git's lowest priority, so a repository's own settings still win.
 identify() { # container cwd
   local n=$1 name email
-  name=$(${MAC:+env GIT_CONFIG_GLOBAL="$MAC/.gitconfig"} git -C "$2" config user.name) || true
-  email=$(${MAC:+env GIT_CONFIG_GLOBAL="$MAC/.gitconfig"} git -C "$2" config user.email) || true
+  name=$(${MAC:+env GIT_CONFIG_GLOBAL="$MAC/.gitconfig"} git -C "$2" config user.name 2>/dev/null) || true
+  email=$(${MAC:+env GIT_CONFIG_GLOBAL="$MAC/.gitconfig"} git -C "$2" config user.email 2>/dev/null) || true
   [ "$(incus config get "$n" user.cathouse.git </dev/null)" != "$name <$email>" ] || return 0
-  incus exec "$n" -- sh -c 'git config --system gc.worktreePruneExpire never; [ -z "$1" ] || git config --system user.name "$1"; [ -z "$2" ] || git config --system user.email "$2"' sh "$name" "$email" </dev/null &&
+  incus exec "$n" -- sh -c 'git config --system gc.worktreePruneExpire never; [ -z "$1" ] || git config --system user.name "$1"; [ -z "$2" ] || git config --system user.email "$2"' sh "$name" "$email" </dev/null 2>/dev/null &&
     q config set "$n" user.cathouse.git="$name <$email>"
 }
 
@@ -357,7 +351,7 @@ run_in() { # thread-id cwd cmd...
   case ${3##*/} in pi|opencode) profile=api ;; codex|claude) profile=plan ;; esac
   n=$(start "$1" "$2") || exit 1; shift 2
   # Settings go through a private file, because command-line arguments are visible to other users.
-  export CATHOUSE_T3_HOME="$T3_HOME"
+  export CATHOUSE_T3_HOME="$T3_HOME" CODEX_HOME="$T3_HOME/codex"   # where history lives, whoever starts the agent
   if [ "${profile:-$(incus config get "$n" user.cathouse.profile </dev/null)}" = api ]; then
     [ ! -x "$BIN/pi-real" ] || export CATHOUSE_PI_ENTRY="$(readlink -f "$BIN/pi-real")"
     unset CLAUDE_CODE_OAUTH_TOKEN CODEX_HOME CLAUDE_CONFIG_DIR
@@ -369,7 +363,7 @@ run_in() { # thread-id cwd cmd...
         printf 'export %s=%q\n' "${kv%%=*}" "${kv#*=}" >>"$f" ;;
     esac
   done < <(env -0)
-  [ ! -t 0 ] || tty=-t
+  [ ! -t 0 ] || [ ! -t 1 ] || tty=-t   # not when output is saved or piped, as a terminal changes it
   exec incus exec "$n" "$tty" --env HOME="$HOME" --env USER="$(id -un)" --env SHELL=/bin/bash \
     -- setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups /bin/bash -c '. "$1"; rm -f "$1"; cd "$2" || exit 1; shift 2; exec "$@"' \
     cathouse "/var/lib/cathouse/${f##*/}" "$cwd" "$@"
@@ -411,11 +405,8 @@ run_on() { # folder [cmd...]; a folder always gets the same container, so its ow
   local cwd; cwd=$(folder "$1") || return 1; shift
   case ${1:-} in claude|codex|pi|opencode)
     [ -x "$BIN/$1-real" ] || { die "$1 wasn't here when cathouse was set up. Install it, then run the cathouse installer again."; return 1; } ;; esac
-  export CATHOUSE_ALLOW_SHARED=1 CODEX_HOME="$T3_HOME/codex"
+  export CATHOUSE_ALLOW_SHARED=1
   [ $# -gt 0 ] || set -- /bin/bash
-  if [ "$1" = codex ] && [ -n "${CATHOUSE_CODEX_URL:-}" ]; then
-    shift; set -- codex -c 'model_provider="cathouse"' -c "model_providers.cathouse={name=\"cathouse\",env_key=\"CATHOUSE_CODEX_KEY\",wire_api=\"responses\",base_url=\"$CATHOUSE_CODEX_URL\"}" "$@"
-  fi
   run_in "folder:$cwd" "$cwd" "$@"
 }
 refresh() { # container; keeps the old one until the new one is running

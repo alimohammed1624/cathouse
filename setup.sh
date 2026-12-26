@@ -26,7 +26,8 @@ fetch_codex() { # version, or "latest"
   [ "$("$CODEX" --version 2>/dev/null </dev/null)" != "codex-cli $v" ] || return 0
   echo "cathouse: Downloading Codex $v, about 190 MB..."
   for _ in 1 2 3 4 5 6; do
-    if curl -fsSL -C - --connect-timeout 20 --speed-limit 2000 --speed-time 20 "https://github.com/openai/codex/releases/download/rust-v$v/$a" -o "$get/$v-$a"; then
+    [ -t 2 ] && show=--progress-bar || show=-sS
+    if curl -fL $show -C - --connect-timeout 20 --speed-limit 2000 --speed-time 20 "https://github.com/openai/codex/releases/download/rust-v$v/$a" -o "$get/$v-$a"; then
       rm -rf "$APP/codex.new"; mkdir -p "$APP/codex.new"
       tar -xzf "$get/$v-$a" -C "$APP/codex.new" && rm -rf "$APP/codex" && mv "$APP/codex.new" "$APP/codex" && rm -f "$get/$v-$a" && return
       rm -f "$get/$v-$a"
@@ -103,7 +104,7 @@ if [ -n "$CODEX" ]; then
 fi
 if [ -n "${CATHOUSE_CODEX:-}" ]; then
   fetch_codex "$CATHOUSE_CODEX"; ln -sfn "$CODEX" "$HOME/.local/bin/codex"
-elif command -v codex >/dev/null && { [ ! -x "$CODEX" ] || ! portable "$CODEX" || [ ! -x "$(dirname "$CODEX")/codex-code-mode-host" ]; }; then
+elif command -v codex >/dev/null && { [ ! -x "$CODEX" ] || ! portable "$CODEX" || [ ! -x "$(dirname "$CODEX")/codex-code-mode-host" ] || [ ! -f "${CODEX%/bin/codex}/codex-package.json" ]; }; then
   v=$(codex --version </dev/null 2>/dev/null) || v=latest; fetch_codex "${v#codex-cli }"
 fi
 if [ -n "$CODEX" ]; then
@@ -138,7 +139,8 @@ if ! incus snapshot list cathouse-base -c n -f csv </dev/null 2>/dev/null | grep
   echo "cathouse: Building the base container. This can take a few minutes."
   echo "  - downloading Ubuntu"
   for try in 1 2 3 4; do   # the image is a large download
-    incus launch -q "$IMAGE" cathouse-base -c security.nesting=true -c boot.autostart=false </dev/null >/dev/null && break
+    if [ -t 1 ]; then incus launch "$IMAGE" cathouse-base -c security.nesting=true -c boot.autostart=false </dev/null && break   # shows its progress
+    else incus launch -q "$IMAGE" cathouse-base -c security.nesting=true -c boot.autostart=false </dev/null >/dev/null && break; fi
     incus delete -f cathouse-base </dev/null >/dev/null 2>&1 || true
     [ "$try" -lt 4 ] || { echo "Couldn't download the base container. Check your connection and run this again." >&2; exit 1; }
     sleep 5

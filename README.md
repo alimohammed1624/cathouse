@@ -196,7 +196,7 @@ running command, a preview in use or an `overnight` keeps one going.
 ## The front desk
 
 Not a terminal person? `cathouse frontdesk` opens a page where you can manage sessions, sign in to your
-models and set limits.
+models and set limits. New sessions start in T3 Code or a terminal.
 
 <p align="center">
   <img alt="The front desk page, with three sessions, health, model access and limits" src="docs/front-desk.png" width="820">
@@ -237,7 +237,7 @@ worktree.
 - Codex chats don't get automatic titles or branch names, and T3 Code warns that it couldn't rename the
   branch. That's harmless.
 - If your router or proxy started after T3 Code, Pi and OpenCode have no models at first. They come back by
-  themselves within about five minutes, or at once with **Refresh provider status** in T3 Code's settings.
+  themselves within about five minutes while T3 Code is open, or at once with **Refresh provider status** in T3 Code's settings.
 - Cleanup reads T3 Code's internal database, and the wrappers rely on how T3 Code talks to each
   agent. An update could break them. OpenCode 1.x uses a different protocol and isn't supported.
 - cathouse is unofficial and not affiliated with T3 Code. Report cathouse problems here, not upstream.
@@ -263,6 +263,7 @@ agent there. Apps connect through small wrappers that send each session's work i
 | `bin/opencode` | Routes T3 Code's requests and events to one OpenCode 2 server per chat. |
 | `bin/agent` | Gives Pi and OpenCode their settings, history and gateway models. |
 | `shell/git` | Git inside containers. Stops one session from unregistering another's worktree. |
+| `shell/codex` | Codex inside containers. Gives it your gateway, however it's started. |
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
 | `bin/cathouse-ui`, `ui/` | The front desk page. |
 | `bin/cathouse-ports` | Makes dev servers inside containers reachable from your browser, and show up in T3 Code under the right chat. |

@@ -53,7 +53,7 @@ if thread:
             sys.exit(proc.returncode)
 
 cmd = [here / "agent", "pi"]
-if args == ["--version"] or args[:2] == ["auth", "check"]:
+if args == ["--version"] or args[:2] == ["auth", "check"] or args[:1] == ["update"]:   # T3 Code offers to update the real one
     os.execv(cmd[0], [*cmd, *args])
 if args[:3] != ["--mode", "rpc", "--no-session"]:
     sys.exit("cathouse: missing Pi thread id")

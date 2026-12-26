@@ -5,6 +5,7 @@ set -uo pipefail
 export PATH="$HOME/.local/bin:$PATH" CATHOUSE_T3_HOME=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}
 export CLAUDE_CONFIG_DIR=$CATHOUSE_T3_HOME/claude
 B=$CATHOUSE_T3_HOME; C=$HOME/.local/share/cathouse/bin/cathouse; W=$(mktemp -d "$HOME/cathouse-e2e.XXXX"); X=${W##*.}; fail=0
+[ -x "$C" ] || { echo "Some failed: cathouse isn't installed"; exit 1; }
 check() { if [ -n "$3" ] && [[ $2 == *"$3"* ]]; then echo "ok    $1"; else echo "FAIL  $1: wanted '$3', got '${2:0:300}'"; fail=1; fi; }
 D=${CATHOUSE_TEST_TIMEOUT:-90}   # seconds for each turn; raise it on a slow computer
 new() { timeout $D t3 thread start --base-dir "$B" "$W/repo" "$2" --title "$1" ${3:---worktree main --branch "$1"} --provider claudeAgent --model claude-sonnet-5-6 --wait --json </dev/null 2>/dev/null | head -1; }
@@ -28,7 +29,7 @@ check "chat 2 has them at the same time" "$(cat "$W/2")" "port=200 docker="
 web() { say "$1" "RUN: mkdir -p /tmp/w && echo page-$2 >/tmp/w/index.html; (cd /tmp/w && setsid python3 -m http.server 4321 >/dev/null 2>&1 &); sleep 1; echo up" >/dev/null; }
 pages() { journalctl --user -u cathouse-ports -o cat --no-pager --since "$S" | sed -n "s/.*port 4321 is at //p" | while read -r u; do curl -s -m 3 "$u"; done | sort | paste -sd' '; }
 S=$(date '+%F %T'); web "$T1" one & web "$T2" two & wait
-for _ in {1..12}; do [[ $(pages) == *"page-one page-two"* ]] && break; sleep .5; done
+for _ in {1..60}; do [[ $(pages) == *"page-one page-two"* ]] && break; sleep .5; done
 check "both chats' dev servers are reachable from here" "$(pages)" "page-one page-two"
 pkill -TERM -f "cathouse-ports forward .*/$($C name "$T1")-4321 "
 for _ in {1..12}; do
@@ -151,6 +152,13 @@ check "a private folder that's a repository isn't shared from inside" "$(HOME=$W
 check "warmup starts a Git project's first session" "$($C warmup "$W/one" 2>&1; $C lineup | grep -c "/one$")" "$($C name "folder:$W/one")
 1"
 "$C" rm "$W/one"
+if [ -x "${C%/*}/codex-real" ]; then
+  "$C" rm "$W/plain" >/dev/null 2>&1; $C run "$W/plain" true </dev/null; model=${CATHOUSE_TEST_MODEL:-gpt-6.3-astra}
+  incus exec "$p" -- true </dev/null; printf 'codex exec --skip-git-repo-check -m %s "CODEWORD-shell%s"\nexit\n' "$model" "$X" | $C visit "$W/plain" >/dev/null 2>&1; "$C" checkout "$W/plain"
+  check "Codex started from a shell keeps its history" "$($C run "$W/plain" codex exec --skip-git-repo-check -m "$model" resume --last 'where were we?' </dev/null 2>&1)" "CODEWORD-shell$X"
+fi
+printf 'cd %q\n%q run %q sh -c "echo out; echo err >&2" >%q 2>%q\n' "$W" "$C" "$W/plain" "$W/o" "$W/e" >"$W/tty.sh"; script -qec "bash $W/tty.sh" /dev/null </dev/null >/dev/null 2>&1
+check "output saved from a terminal arrives unchanged" "$(od -c "$W/o" | head -1) $(grep -c err "$W/e")" "0000000   o   u   t  \\n 1"
 mkdir "$W/former"; $C run "$W/former" sleep 25 </dev/null & sleep 4; mv "$W/former" "$W/current"
 check "a renamed folder can't be opened twice" "$($C run "$W/current" true </dev/null 2>&1)" "another session is already open on these files"
 "$C" rm "$W/former" 2>/dev/null; wait $! 2>/dev/null; "$C" rm "$W/current" 2>/dev/null

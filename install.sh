@@ -24,6 +24,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 has_pool() { incus query /1.0/storage-pools </dev/null 2>/dev/null | grep -q /storage-pools/; }   # some versions print help, and succeed, when Incus is stopped
 has_tty() { (: </dev/tty) 2>/dev/null; }
 ask() { printf '%s' "$1" >/dev/tty; IFS= read -r REPLY </dev/tty || REPLY=; }
+dots() { while [ -t 1 ] && sleep 3; do printf .; done; }   # something to look at while it works
 secret() { stty -echo </dev/tty; ask "$1"; stty echo </dev/tty; echo >/dev/tty; }
 save() { [ -z "$2" ] || printf '%s=%s\n' "$1" "$2" >>"$env"; }
 gateway() { # may already have one, from the question before
@@ -277,13 +278,17 @@ main() {
     fi
     [ -z "$packages" ] || echo "  Downloading and installing packages can take some minutes on a slow connection."
     say "Setting up the system..."
-    sudo sh -c "$prepare_system" cathouse "$(id -un)" "${CATHOUSE_POOL:-15GiB}" "$packages"
+    sudo true   # asks for a password before the dots start
+    dots & dots=$!
+    sudo sh -c "$prepare_system" cathouse "$(id -un)" "${CATHOUSE_POOL:-15GiB}" "$packages" || { kill $dots 2>/dev/null || true; exit 1; }
+    kill $dots 2>/dev/null || true; ! [ -t 1 ] || echo   # without a terminal, the dots have already stopped
   fi
 
   get_source
   if have pi && ! portable_node; then
     pi_node || die "couldn't download Node for Pi. Check your connection and run this again."
   fi
+  running=$(systemctl --user is-active cathouse 2>/dev/null) || true
   CATHOUSE_T3=$t3 bash "$src/setup.sh" </dev/null
 
   env=$HOME/.config/cathouse/env
@@ -318,7 +323,7 @@ main() {
     echo; say "Open for business. Try:  cathouse entertain ~/some/project $agent"
     say "Prefer a page to a terminal? Run:  cathouse frontdesk"; return
   fi
-  ! systemctl --user is-active -q cathouse || say "Restarting T3 Code, which interrupts chats that are working. Terminal sessions carry on."
+  [ "$running" != active ] || say "Restarting T3 Code, which interrupts chats that are working. Terminal sessions carry on."
   systemctl --user restart cathouse
 
   home=${CATHOUSE_T3_HOME:-$HOME/.t3-cathouse}; tries=0

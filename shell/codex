@@ -1,0 +1,6 @@
+#!/bin/bash
+# Codex inside a container, however it's started: with the saved gateway, if there is one.
+if [ -n "${CATHOUSE_CODEX_URL:-}" ] && [[ " $* " != *model_provider* ]]; then
+  set -- -c 'model_provider="cathouse"' -c "model_providers.cathouse={name=\"cathouse\",env_key=\"CATHOUSE_CODEX_KEY\",wire_api=\"responses\",base_url=\"$CATHOUSE_CODEX_URL\"}" "$@"
+fi
+exec /usr/local/codex/bin/codex "$@"
