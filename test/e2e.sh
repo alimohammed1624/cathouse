@@ -490,6 +490,8 @@ check "not even when their container is gone" "[$(ls -d "$at" 2>/dev/null)] [$(s
 linked "$far/far.git hello" "link2-$X"; mkdir "$W/mine"; echo mine >"$W/mine/file"; mv "$at" "$W/moved"; ln -s "$W/mine" "$at"
 settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check "nothing is left half-deleted" "[$(ls "$B/clones" | grep -E "trash|tried|part")]" "[]"
 check "a link in place of a clone isn't followed" "$(cat "$W/mine/file") $(ls "$W/moved/.git/HEAD")" "mine $W/moved/.git/HEAD"; rm "$at"; "$C" rm "$T4" >/dev/null 2>&1
+linked "$far/far.git
+RUN: ls" "clean-$X"; settle "$T4" "server:auto-settle:$T4:z"; "$C" clean >/dev/null; check "settled by T3 Code with nothing to save, it goes" "$(git -C "$at" log 2>&1 | grep -c "not a git") [$(ls -A "$at")] [$(state "$T4")]" "1 [] []"
 linked "$far/nothing.git hello" "missing-$X"; check "a repository that isn't there is explained" "$(jq -r .error "$W/linked")" "cathouse: couldn't get 127.0.0.1/8479/nothing: it doesn't exist"
 "$C" rm "$T4" >/dev/null 2>&1; linked "RUN: ls -A; echo empty" "plain-$X"; check "a chat without a link stays empty" "$(jq -r .reply "$W/linked")" "RESULT: empty"
 settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check "and its folder is never deleted" "$(ls -d "$at")" "$at"

@@ -606,10 +606,19 @@ def fetch(thread, cwd):
         note_clone(cwd, **{key: about[key] for key in ("thread", "url", "had", "id")}, ready=True)
 
 
+EVERYTHING = "--exclude=refs/t3/*", "--all"   # T3 Code keeps a snapshot of every turn there
+NO_ACCESS = re.compile(r"could not read (Username|Password)|not found|Permission denied|Authentication failed|Could not read from remote")
+
+
 def download(part, url, branch):
     """Clones into a folder that only cathouse uses. Returns the commits that come from nowhere but a tag, which aren't the agent's."""
-    shutil.rmtree(part, ignore_errors=True)
-    done = run_git(CLONES, "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60", "clone", "-q", "--", url, str(part), timeout=1800)
+    known = re.fullmatch(r"(?:https://|git@)(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)[/:](.+?)(?:\.git)?", url)
+    other = known and (f"git@{known[1]}:{known[2]}.git" if url.startswith("https") else f"https://{known[1]}/{known[2]}.git")
+    for address in filter(None, (url, other)):   # your login may be a key, or a saved password, whichever kind of link it was
+        shutil.rmtree(part, ignore_errors=True)
+        done = run_git(CLONES, "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60", "clone", "-q", "--", address, str(part), timeout=1800)
+        if not done.returncode or not NO_ACCESS.search(done.stderr):
+            break
     if not done.returncode and branch:   # it may have slashes, and be followed by a path
         parts = branch.split("/")
         for name in ("/".join(parts[:end]) for end in range(len(parts), 0, -1)):
@@ -624,10 +633,10 @@ def download(part, url, branch):
     if done.returncode:
         shutil.rmtree(part, ignore_errors=True)
         reason = next((line.split(": ", 1)[1] for line in reversed(done.stderr.splitlines()) if line.startswith(("fatal: ", "ERROR: "))), "Git didn't say why")
-        if re.search(r"could not read (Username|Password)|not found|Permission denied|Authentication failed|Could not read from remote", done.stderr):
+        if NO_ACCESS.search(done.stderr):
             reason = "it doesn't exist, or this computer's Git login can't open it"
         raise Failure(f"couldn't get {short(url)}: {reason.rstrip('.')}. Send a message to try again.")
-    return run_git(part, "rev-list", "--no-walk", "--all", "--not", "--remotes").stdout.split()
+    return run_git(part, "rev-list", "--no-walk", *EVERYTHING, "--not", "--remotes").stdout.split()
 
 
 SUBMODULE = "work in a submodule"
@@ -639,7 +648,7 @@ def unsaved(folder_, had, kept=None):
         return None
     base = f"--git-dir={folder_}/.git", f"--work-tree={folder_}"
     for reason, *args in (("uncommitted changes", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"), ("a stash", "stash", "list"),
-                          ("unpushed commits", "rev-list", "-n1", "HEAD", "--all", "--not", "--remotes", *had)):
+                          ("unpushed commits", "rev-list", "-n1", "HEAD", *EVERYTHING, "--not", "--remotes", *had)):
         done = run_git(folder_, *base, *args)
         if done.stdout.strip():
             return reason
@@ -648,7 +657,7 @@ def unsaved(folder_, had, kept=None):
     for top, dirs, files in os.walk(folder_ + "/.git/modules"):   # what submodules have checked out is covered by the first check
         if "HEAD" in files:
             own = lambda *args: run_git(top, f"--git-dir={top}", *args)
-            local = "rev-list", "-n1", "--ignore-missing", "HEAD", "--all", "--not", "--remotes"
+            local = "rev-list", "-n1", "--ignore-missing", "HEAD", *EVERYTHING, "--not", "--remotes"
             done, stash = own(*local), own("stash", "list")
             if done.stdout.strip() and kept != SUBMODULE:   # unless it's only on a tag that comes from there too. Asks once, as that's over the network.
                 tags = own("ls-remote", "--tags", "origin")
