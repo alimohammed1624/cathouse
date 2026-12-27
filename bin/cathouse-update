@@ -96,7 +96,8 @@ def working():
         done = subprocess.run([APP / "bin/cathouse", "working"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError):
         return None
-    return None if done.returncode else bool(done.stdout.strip())
+    names = done.stdout.split()
+    return None if done.returncode or not all(re.fullmatch(r"cathouse-[0-9a-f]{12}", name) for name in names) else bool(names)
 
 
 def when_quiet(auto):
@@ -191,11 +192,13 @@ def trouble(about):
         return "the installer left another version"
     if lost := [name.removesuffix("-real") for name in about["agents"] if not (APP / "bin" / name).exists()]:
         return f"it didn't find {' and '.join(lost)} any more"
-    for command in (["cathouse", "version"], ["cathouse", "ls"], ["cathouse", "working"], ["cathouse-update", "alive"]):
+    for command in (["cathouse", "version"], ["cathouse", "ls"], ["cathouse-update", "alive"]):
         try:
             subprocess.run([APP / "bin" / command[0], *command[1:]], stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=True)
         except (OSError, subprocess.SubprocessError):
             return f"{command[0]} doesn't work in it"
+    if working() is None:
+        return "it can't tell whether chats are working"
 
 
 def restore():

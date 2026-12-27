@@ -48,6 +48,7 @@ case ${1:-} in update|touchup)
   [ "$(inside -- touchup begin "$tag" "$@")" = go ] || exit 0   # something started working meanwhile
   cp "$me" "$me.previous"
   CATHOUSE_REF=$tag CATHOUSE_UPDATING=1 CATHOUSE_AUTO=$auto CATHOUSE_YES=${auto:-${CATHOUSE_YES:-0}} sh "$tmp/install.sh"; code=$?
+  [ $code != 0 ] || [ "$(sh "$me" version </dev/null 2>/dev/null)" = "${tag#v}" ] || code=1   # the new one of these has to work too
   if inside -- touchup finish $code "$@"; then rm -f "$me.previous"; exit 0; fi
   mv -f "$me.previous" "$me"; exit 1 ;;
 esac

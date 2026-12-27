@@ -563,7 +563,7 @@ mkdir "$A/previous"; echo '{"step": "going back"}' >"$A/update.json"; (cd "$sour
 echo 9.9.5 >"$A/version"; release v9.9.6 'sed -i "s/^on cathouse-ui.service/sleep 12; &/" setup.sh'; touchup --auto >"$W/up" & up=$!; until_version 9.9.6
 new "during$X" 'RUN: sleep 45; echo woke' >"$W/during"; check "a chat that starts during an update isn't interrupted" "$(cat "$W/during")" "woke"; wait $up
 check "and then it's finished" "$(cat "$W/up") $(now is-active)" "updated to 9.9.6. active"; "$C" rm "$(jq -r .threadId "$W/during")"
-release v9.9.61 'sed -i "s/^    if command == \"working\":/&\n        sys.exit(1)/" bin/cathouse'; check "goes back when it can't see what's working" "$(touchup --auto)" "because cathouse doesn't work in it. 9.9.6 is back"
+release v9.9.61 'sed -i "s/^    if command == \"working\":/&\n        return print(\"No chats\")/" bin/cathouse'; check "goes back when it can't see what's working" "$(touchup --auto)" "because it can't tell whether chats are working. 9.9.6 is back"
 if [ -x "$A/bin/pi-real" ]; then release v9.9.62 'sed -i "s/^PI=.*/PI=/" setup.sh'
 check "goes back when it loses an agent" "$(touchup --auto) $(jq .providerInstances.pi.enabled "$B/userdata/settings.json") $(ls "$A/bin" | grep -c pi-real)" "because it didn't find pi any more. 9.9.6 is back. To see more, run the installer yourself. true 1"; fi
 release v9.9.63 'sed -i "s/^on cathouse-ui.service/sleep 8; &/" setup.sh'; touchup --auto >"$W/up" & up=$!; until_version 9.9.63; "$C" turnoff >/dev/null 2>&1; wait $up

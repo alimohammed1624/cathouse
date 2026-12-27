@@ -207,7 +207,7 @@ it never uses `sudo`: a version that needs more than that waits for you to run `
 
 To update right now, run `cathouse touchup`. To decide for yourself, switch it off in `cathouse frontdesk`, or set
 `CATHOUSE_AUTO_UPDATE=off` in `~/.config/cathouse/env`. A version you picked with `CATHOUSE_REF` is never replaced by itself. Terminal
-sessions carry on through an update.
+sessions carry on through an update. Your agents aren't updated with it.
 
 Updating by itself means trusting whoever publishes the releases with your computer, as much as running the installer does.
 

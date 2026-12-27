@@ -24,6 +24,7 @@ fetch_codex() { # version, or "latest"
   local v=$1 a get; a=codex-package-$(uname -m)-unknown-linux-musl.tar.gz; get=$HOME/.cache/cathouse; mkdir -p "$get"
   [ "$v" != latest ] || { v=$(curl -fsSLI --retry 6 --retry-all-errors -o /dev/null -w '%{url_effective}' https://github.com/openai/codex/releases/latest); v=${v##*/rust-v}; }
   CODEX=$APP/codex/bin/codex
+  [ -z "${CATHOUSE_UPDATING:-}" ] || [ ! -x "$CODEX" ] || return 0   # an update leaves agents alone, as it can't bring back an old one
   [ "$("$CODEX" --version 2>/dev/null </dev/null)" != "codex-cli $v" ] || ! complete "$CODEX" || return 0
   echo "cathouse: Downloading Codex $v, about 190 MB..."
   for _ in 1 2 3 4 5 6; do

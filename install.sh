@@ -252,7 +252,7 @@ linux_agents() {
   mkdir -p "$HOME/.local/bin"
   for agent in $CATHOUSE_AGENTS; do
     if [ "$agent" = codex ]; then CATHOUSE_CODEX=latest; export CATHOUSE_CODEX; continue; fi   # setup.sh gets that one
-    if have "$agent"; then [ -n "${CATHOUSE_AUTO:-}" ] || { say "Updating $agent for Linux..."; linux_agent "$agent" || true; }; else say "Installing $agent for Linux..."; fi
+    if have "$agent"; then [ -n "${CATHOUSE_UPDATING:-}" ] || { say "Updating $agent for Linux..."; linux_agent "$agent" || true; }; else say "Installing $agent for Linux..."; fi
     tries=0
     until have "$agent"; do
       tries=$((tries + 1))
