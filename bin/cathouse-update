@@ -1,0 +1,345 @@
+#!/usr/bin/python3 -I
+"""Keeps cathouse up to date with its published releases: by itself every few hours, or with  cathouse touchup.
+
+  check     which release to install, if any
+  begin     keep a copy of what's here now
+  (the installer runs. It changes files, but doesn't restart T3 Code)
+  finish    restart what has to be, once no chat is working, and see if everything works. If not, go back.
+
+Whatever cuts this off, the next run picks it up. On a Mac the installer runs outside, so the command there calls these steps."""
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from urllib.request import urlopen
+
+env = os.environ
+HOME = Path(env["HOME"])
+APP = HOME / ".local/share/cathouse"
+UNITS = HOME / ".config/systemd/user"
+RELEASES = env.get("CATHOUSE_RELEASES") or "https://github.com/alimohammed1624/cathouse"
+STATE, SPARE = APP / "update.json", APP / "previous"   # the copy stays as it is until one version or the other is known to work
+NEEDS_YOU = 3   # how the installer says that it changed nothing, because it would need sudo or more
+PARTS = ("bin", "shell", "ui", "uninstall.sh", "version", "channel")
+OURS = ("cathouse.service", "cathouse-ui.service", "cathouse-ports.service", "cathouse-clean.timer", "cathouse-update.timer")
+MAC = os.path.exists("/etc/cathouse-mac")
+
+
+class Problem(Exception):
+    pass
+
+
+def text(path, default=""):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return default
+
+
+def state():
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def remember(**about):
+    new = STATE.with_suffix(".new")
+    new.write_text(json.dumps(about))
+    new.replace(STATE)
+
+
+def number(version):
+    return tuple(int(part) for part in re.findall(r"\d+", version)[:3])
+
+
+def systemctl(*args):
+    return subprocess.run(["systemctl", "--user", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout.strip()
+
+
+def latest():
+    """The newest release that isn't a draft or preview. Only opens a public page, and sends nothing about you."""
+    try:
+        with urlopen(RELEASES + "/releases/latest", timeout=30) as page:
+            found = re.search(r"/releases/tag/(v\d+\.\d+\.\d+)$", page.url)
+    except OSError:
+        raise Problem("couldn't ask GitHub for the newest version. Check your connection and try again")
+    if not found:
+        raise Problem("GitHub didn't say what the newest version is. Try again later")
+    return found[1]
+
+
+def allowed():
+    """Whether it may update by itself right now."""
+    file = Path(env.get("CATHOUSE_ENV") or HOME / ".config/cathouse/env")
+    settings = dict(line.split("=", 1) for line in text(file).splitlines() if "=" in line and not line.startswith("#"))
+    if settings.get("CATHOUSE_AUTO_UPDATE", "on").lower() in ("off", "0", "no", "false") or text(APP / "channel") == "own":
+        return False
+    return active("cathouse-clean.timer")   # or somebody turned everything off
+
+
+def active(*units):
+    return all(systemctl("is-active", unit) == "active" for unit in units)
+
+
+def working():
+    """Whether a restart would interrupt something, or None if it can't tell."""
+    try:
+        done = subprocess.run([APP / "bin/cathouse", "working"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    names = done.stdout.split()
+    return None if done.returncode or not all(re.fullmatch(r"cathouse-[0-9a-f]{12}", name) for name in names) else bool(names)
+
+
+def when_quiet(auto):
+    said, unsure = auto, 0
+    while (busy := working()) is not False:
+        unsure = 0 if busy else unsure + 1
+        if unsure > 40:
+            raise Problem("couldn't tell whether chats are working, so nothing was restarted. The update goes on in two hours")
+        if busy and not said:
+            print("cathouse: waiting for chats that are working. You can leave this, and it finishes by itself later.", flush=True)
+            said = True
+        time.sleep(15)
+
+
+@contextlib.contextmanager
+def installing():
+    """Never at the same moment as an installation by hand."""
+    with open(APP / "install.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def chat_agents(enabled=None):
+    """Which agents T3 Code has turned on. Setup turns off one that it can't find."""
+    file = Path(env.get("CATHOUSE_T3_HOME") or HOME / ".t3-cathouse") / "userdata/settings.json"
+    try:
+        settings = json.loads(file.read_text())
+        found = {name: settings["providerInstances"][name]["enabled"] for name in ("claudeAgent", "codex", "pi", "opencode")}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    if enabled and enabled != found:
+        for name, on in enabled.items():
+            settings["providerInstances"][name]["enabled"] = on
+        new = file.with_suffix(".new")
+        new.write_text(json.dumps(settings, indent=2))
+        new.replace(file)
+    return found
+
+
+def check(auto):
+    """The tag of a release to install, or None."""
+    if auto and not allowed():
+        return None
+    tag, here, before = latest(), text(APP / "version", "0"), state()
+    if number(tag) <= number(here):
+        if not auto:
+            print(f"cathouse: {here} is the newest version.", file=sys.stderr)
+        if before.get("problem"):   # somebody installed it since
+            remember()
+        return None
+    tried = before.get("tag") == tag and before.get("problem") and time.time() - before.get("at", 0) < 86400
+    return None if auto and (tried or working() is not False) else tag
+
+
+def begin(tag, auto):
+    if number(tag) <= number(text(APP / "version", "0")) or auto and (not allowed() or working() is not False):   # since the download
+        return False
+    shutil.rmtree(SPARE, ignore_errors=True)
+    copy = SPARE.with_name("previous.new")
+    shutil.rmtree(copy, ignore_errors=True)
+    (copy / "units").mkdir(parents=True)
+    for part in PARTS:
+        if (APP / part).is_dir():
+            shutil.copytree(APP / part, copy / part, symlinks=True)
+        elif (APP / part).exists():
+            shutil.copy2(APP / part, copy / part)
+    for unit in UNITS.glob("cathouse*"):
+        if unit.is_file():
+            shutil.copy2(unit, copy / "units" / unit.name)
+    remember(step="installing", tag=tag, at=time.time(), before=text(APP / "version", "0"), agents=sorted(path.name for path in (APP / "bin").glob("*-real")), chats=chat_agents(),
+             running=[unit for unit in OURS if active(unit)])
+    copy.rename(SPARE)
+    return True
+
+
+def steady():
+    count = 0
+    for _ in range(40):   # they have to keep running, not just start
+        time.sleep(2)
+        units = running()
+        count = count + 1 if active(*units) else 0
+        if count == 4:
+            return True
+        if any(systemctl("is-active", unit) == "failed" for unit in units):   # systemd gave up on it
+            return False
+    return False
+
+
+def trouble(about):
+    """What's wrong with what was installed, or None. Before anything is restarted."""
+    if "v" + text(APP / "version") != about["tag"]:
+        return "the installer left another version"
+    if lost := [name.removesuffix("-real") for name in about["agents"] if not (APP / "bin" / name).exists()]:
+        return f"it didn't find {' and '.join(lost)} any more"
+    for command in (["cathouse", "version"], ["cathouse", "ls"], ["cathouse-update", "alive"]):
+        try:
+            subprocess.run([APP / "bin" / command[0], *command[1:]], stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return f"{command[0]} doesn't work in it"
+    if working() is None:
+        return "it can't tell whether chats are working"
+
+
+def restore():
+    """Puts the copy back. Being cut off is no problem, as it can start over."""
+    if not (SPARE / "bin/cathouse").exists():
+        raise Problem("somebody installed cathouse meanwhile, so this update stopped")
+    for part in PARTS:
+        new, old = APP / (part + ".new"), APP / (part + ".old")
+        for left in (new, old):
+            (shutil.rmtree if left.is_dir() else os.unlink)(left) if left.exists() else None
+        if (SPARE / part).is_dir():
+            shutil.copytree(SPARE / part, new, symlinks=True)
+        elif (SPARE / part).exists():
+            shutil.copy2(SPARE / part, new)
+        if (APP / part).exists():
+            (APP / part).rename(old)
+        if new.exists():
+            new.rename(APP / part)
+        if old.exists():
+            (shutil.rmtree if old.is_dir() else os.unlink)(old)
+    kept = {unit.name for unit in (SPARE / "units").iterdir()}
+    for unit in UNITS.glob("cathouse*"):
+        if unit.is_file() and unit.name not in kept:
+            systemctl("disable", "--now", unit.name)
+            unit.unlink()
+    for name in kept:
+        shutil.copy2(SPARE / "units" / name, UNITS / name)
+    chat_agents(state().get("chats"))
+    systemctl("daemon-reload")
+    systemctl("reset-failed", *OURS)
+
+
+def running():
+    """What has to run, which somebody may change meanwhile with turnoff. Nothing of it matters any more once they've installed cathouse by hand."""
+    about = state()
+    if not about.get("step"):
+        raise Problem("somebody installed cathouse meanwhile, so this update stopped")
+    return about["running"]
+
+
+def restart(auto):
+    for unit in running():
+        if unit not in ("cathouse.service", "cathouse-update.timer"):
+            systemctl("restart", unit)
+    if "cathouse.service" in running() and active("cathouse.service"):
+        when_quiet(auto)
+    if "cathouse.service" in running():
+        systemctl("restart", "cathouse.service")
+    if units := running():
+        systemctl("start", *units)
+
+
+def finish(code, auto):
+    """Keeps the new version if it works, or goes back."""
+    about = state()
+    if about.get("step") not in ("installing", "installed", "going back") or not SPARE.is_dir():
+        return
+    tag, problem = about["tag"], about.get("problem")
+    if code == NEEDS_YOU:
+        shutil.rmtree(SPARE)
+        remember(tag=tag, at=time.time(), problem="it needs your permission", waiting=True)
+        raise Problem(f"{tag} needs your permission for something on this computer. Run  cathouse touchup  in a terminal")
+    if about["step"] != "going back":
+        problem = "the installer didn't finish" if code else trouble(about)
+        if not problem:
+            remember(**{**state(), "step": "installed"})
+            restart(auto)
+            problem = None if steady() else "not everything started again"
+    if problem:
+        running()
+        remember(**{**state(), "step": "going back", "problem": problem})
+        with installing():
+            restore()
+        restart(auto)
+        if not steady():
+            raise Problem(f"the update to {tag} didn't work, because {problem}. The version before it is back, but not everything runs. It's tried again in two hours, or run the installer")
+        remember(tag=tag, at=time.time(), problem=problem)
+        shutil.rmtree(SPARE, ignore_errors=True)
+        raise Problem(f"the update to {tag} didn't work, because {problem}. {about['before']} is back. To see more, run the installer yourself")
+    remember(updated=tag, at=time.time())
+    shutil.rmtree(SPARE, ignore_errors=True)
+    print(f"cathouse: updated to {tag.removeprefix('v')}.")
+
+
+def pick_up(auto):
+    """Finishes what was cut off, perhaps by a restart."""
+    about = state()
+    if about.get("step") and SPARE.is_dir():
+        if MAC and time.time() - about["at"] < 7200:   # its installer runs where this can't see it
+            raise Problem("an update is already on its way. If it was cut off, that's sorted out within two hours")
+        try:
+            finish(0 if about["step"] == "installed" else 1, auto)
+        except Problem:
+            if state().get("step"):   # it isn't settled, so nothing new can begin
+                raise
+
+
+def fetch(tag, place):
+    try:
+        with urlopen(f"{RELEASES}/archive/refs/tags/{tag}.tar.gz", timeout=60) as page, open(place + "/get", "wb") as file:
+            shutil.copyfileobj(page, file)
+        with tarfile.open(place + "/get") as archive:
+            archive.extractall(place + "/new", filter="data")
+        installer, = Path(place, "new").glob("*/install.sh")
+        return installer
+    except (OSError, tarfile.TarError, ValueError):
+        raise Problem(f"couldn't download {tag}. Nothing was changed. Check your connection and try again")
+
+
+def main(args):
+    auto, step = "--auto" in args, args[0] if args and args[0] in ("alive", "check", "begin", "finish") else None
+    if step == "alive":
+        return
+    with open(APP / "update.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Problem("an update is already on its way")
+        if step == "finish":
+            return finish(int(args[1]), auto)
+        pick_up(auto)
+        if step == "check":
+            return print(check(auto) or "")
+        if step == "begin":
+            return print("go" if begin(args[1], auto) else "")
+        if not (tag := check(auto)):
+            return
+        with tempfile.TemporaryDirectory() as place:
+            installer = fetch(tag, place)
+            with installing():
+                if not begin(tag, auto):
+                    return
+                more = {"CATHOUSE_REF": tag, "CATHOUSE_UPDATING": "1", **({"CATHOUSE_YES": "1", "CATHOUSE_AUTO": "1"} if auto else {})}
+                code = subprocess.run(["sh", installer], env={**env, **more}, stdin=subprocess.DEVNULL if auto else None).returncode
+            finish(code, auto)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Problem as error:
+        sys.exit(f"cathouse: {error}.")
+    except KeyboardInterrupt:
+        sys.exit(130)

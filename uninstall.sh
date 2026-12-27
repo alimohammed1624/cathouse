@@ -48,7 +48,8 @@ if [ -n "$mac" ]; then
     say "agent history, sign-ins and chats' working copies stay in the Docker volume cathouse-home."
   fi
   docker rmi cathouse >/dev/null 2>&1 || true
-  rm -f "$HOME/.local/bin/cathouse"
+  agent=$HOME/Library/LaunchAgents/io.github.alimohammed1624.cathouse.plist
+  launchctl bootout "gui/$(id -u)" "$agent" >/dev/null 2>&1 || true; rm -f "$agent" "$HOME/.local/bin/cathouse" "$HOME/.local/bin/cathouse.previous"
   say "gone. Docker itself was left alone."
   exit
 fi
@@ -56,8 +57,8 @@ fi
 if command -v incus >/dev/null 2>&1 && ! incus query /1.0 </dev/null >/dev/null 2>&1; then
   say "Incus isn't running, so its containers can't be removed. Start it with  sudo systemctl start incus  and run this again. Nothing was changed." >&2; exit 1
 fi
-units="cathouse.service cathouse-ports.service cathouse-ui.service cathouse-clean.timer"
-for unit in $units cathouse-clean.service; do
+units="cathouse.service cathouse-ports.service cathouse-ui.service cathouse-clean.timer cathouse-update.timer"
+for unit in $units cathouse-clean.service cathouse-update.service; do
   systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
   rm -f "$HOME/.config/systemd/user/$unit"
 done

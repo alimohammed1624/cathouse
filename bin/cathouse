@@ -10,6 +10,7 @@
   rm,      checkout <session>              remove it; its project files and agent history stay
   ui,      frontdesk                       open the web controls
   clean,   housekeeping                    stop idle containers, and remove those of archived or deleted T3 Code chats
+  update,  touchup                         get the newest version. It also does that by itself, when no chat is working
   services,         mood                   see whether everything in the background is running
   services start,   turnon                 start it
   services stop,    turnoff                stop it, until you start it or restart the computer
@@ -1293,7 +1294,7 @@ def columns(table):
 
 # ---- What runs in the background
 
-SERVICES = {"cathouse.service": "T3 Code server", "cathouse-ui.service": "front desk", "cathouse-ports.service": "dev server addresses", "cathouse-clean.timer": "housekeeping"}
+SERVICES = {"cathouse.service": "T3 Code server", "cathouse-ui.service": "front desk", "cathouse-ports.service": "dev server addresses", "cathouse-clean.timer": "housekeeping", "cathouse-update.timer": "updates"}
 
 
 HOURS = {"mood": "", "turnon": "start", "turnoff": "stop", "everynight": "enable", "byappointment": "disable"}
@@ -1324,6 +1325,12 @@ def installed():
 def services(action):
     names = [unit["Id"] for unit in installed()]
     if action not in ("", "status"):
+        with contextlib.suppress(OSError, ValueError):   # an update that's under way has to leave it like this
+            under_way = BIN.parent / "update.json"
+            if action in ("start", "stop") and (about := json.loads(under_way.read_text())).get("step"):
+                new = under_way.with_suffix(".new")
+                new.write_text(json.dumps({**about, "running": names if action == "start" else []}))
+                new.replace(under_way)
         systemctl(action, *names)
     if action == "stop":   # a round of housekeeping may be under way
         systemctl("stop", "cathouse-clean.service")
@@ -1333,6 +1340,10 @@ def services(action):
     for unit in states:
         table.append((SERVICES[unit["Id"]], {"active": "running", "inactive": "stopped"}.get(unit["ActiveState"], unit["ActiveState"]), "yes" if unit["UnitFileState"] == "enabled" else "no"))
     columns(table)
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        last = json.loads((BIN.parent / "update.json").read_text())
+        print(f"\n{last['tag']} needs your permission for something on this computer. To install it, run:  cathouse touchup" if last.get("waiting") else
+              f"\nThe update to {last['tag']} didn't work, because {last['problem']}. The version before it is back.")
     if action == "start" and any(unit["ActiveState"] != "active" for unit in states):
         raise Failure("not everything started. See why with:  journalctl --user -u 'cathouse*' -n 50")
 
@@ -1346,6 +1357,21 @@ def stopped(received, _):
 def main(args):
     command, rest = (args or [""])[0], args[1:]
     at = lambda i: rest[i] if len(rest) > i else ""
+    if command in ("update", "touchup"):
+        before = BIN.parent / "previous/bin/cathouse-update"   # while one isn't finished, as the new one may not work
+        os.execv(before if before.exists() else BIN / "cathouse-update", ["cathouse-update", *rest])
+    if command in ("version", "--version"):
+        return print((BIN.parent / "version").read_text().strip())
+    if command == "working":   # what an update would interrupt: T3 Code's chats and terminals, and on a Mac everything
+        if os.path.exists(DB):   # a chat that's only just starting has no container yet. Older ones are left over from a crash.
+            for (thread,) in ask_t3("""select distinct r.thread_id from orchestration_v2_projection_runs r join orchestration_v2_projection_threads t on t.thread_id = r.thread_id
+                    where r.completed_at is null and t.deleted_at is null and strftime('%s','now') - strftime('%s', r.requested_at) < 86400"""):
+                print(name_of(thread))
+        for room in rooms(running=True):
+            known, running = chat(room.thread), commands(room.name)
+            if known and (known["busy"] or any(map(by_hand, running))) or MAC and (running and not known or room.about.get("keep") == "true"):
+                print(room.name)
+        return
     if command in ("ui", "frontdesk"):
         os.execv(BIN / "cathouse-ui", ["cathouse-ui", "open"])
     if command in ("help", "-h", "--help"):

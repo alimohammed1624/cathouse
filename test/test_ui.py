@@ -206,9 +206,9 @@ esac
         self.assertEqual(saved(), ["ANTHROPIC_AUTH_TOKEN=none"])
 
     def test_passing(self):
-        self.assertEqual(self.status()["passing"], {"github": True, "variables": True})
+        self.assertEqual(self.status()["passing"], {"github": True, "variables": True, "updates": True})
         self.send(action="passing", what="github", on=False)
-        self.assertEqual(self.status()["passing"], {"github": False, "variables": True})
+        self.assertEqual(self.status()["passing"], {"github": False, "variables": True, "updates": True})
         self.send(400, action="passing", what="PATH", on=False)
         self.send(400, action="passing", what="github", on="no")
 

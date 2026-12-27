@@ -20,6 +20,7 @@ MIN_T3=0.1.17   # older versions don't tell terminals which chat they belong to
 
 say() { printf '%s\n' "cathouse: $*"; }
 die() { printf '%s\n' "cathouse: error: $*" >&2; exit 1; }
+later() { printf '%s\n' "cathouse: $*" >&2; exit 3; }   # nothing was changed, and an update by itself can't go on
 have() { command -v "$1" >/dev/null 2>&1; }
 has_pool() { incus query /1.0/storage-pools </dev/null 2>/dev/null | grep -q /storage-pools/; }   # some versions print help, and succeed, when Incus is stopped
 has_tty() { (: </dev/tty) 2>/dev/null; }
@@ -157,6 +158,10 @@ mac() {
     fi
   fi
   get_source
+  image=$(cksum <"$src/mac/Dockerfile")
+  if [ -n "${CATHOUSE_AUTO:-}" ]; then   # an update by itself never replaces the Linux side, which would stop everything in it
+    [ "$(docker exec -u "$user" cathouse cat "/home/$user/.config/cathouse/image" 2>/dev/null)" = "$image" ] || later "this version needs a new Linux side."
+  else
   say "Building the Linux side. This can take a few minutes..."
   docker build -q -t cathouse --build-arg USER_NAME="$user" --build-arg USER_ID="$(id -u)" "$src/mac" >/dev/null
   if [ "$(docker inspect -f '{{.Image}}' cathouse 2>/dev/null)" != "$(docker inspect -f '{{.Id}}' cathouse:latest)" ]; then
@@ -168,6 +173,7 @@ mac() {
     docker run -d --name cathouse --hostname cathouse --privileged --cgroupns private --tmpfs /run --restart unless-stopped \
       -v cathouse-incus:/var/lib/incus -v cathouse-home:"/home/$user" -v "$HOME:$HOME" \
       -p 127.0.0.1:3780:3780 -p 127.0.0.1:3781:3781 -p "127.0.0.1:$MAC_PORTS:$MAC_PORTS" cathouse >/dev/null
+  fi
   fi
   docker start cathouse >/dev/null || die "Docker couldn't start it. If it says a port is in use, close what's using it, then run this again."
   tries=0
@@ -184,14 +190,25 @@ mac() {
     value=$(git config --global "$key" 2>/dev/null) || continue
     docker exec -u "$user" -e HOME="/home/$user" cathouse git config --global "$key" "$value"
   done
-  tar -C "$src" -cf - bin shell ui setup.sh install.sh uninstall.sh | docker exec -i cathouse sh -c 'rm -rf /opt/cathouse; mkdir /opt/cathouse; tar -C /opt/cathouse -xf -; chmod -R a+rX /opt/cathouse'
+  tar -C "$src" -cf - bin shell ui VERSION setup.sh install.sh uninstall.sh | docker exec -i cathouse sh -c 'rm -rf /opt/cathouse; mkdir /opt/cathouse; tar -C /opt/cathouse --warning=no-unknown-keyword -xf -; chmod -R a+rX /opt/cathouse'
   has_tty && [ "${CATHOUSE_YES:-0}" != 1 ] && tty=-it || tty=-i
   if [ "$tty" = -it ]; then exec 3</dev/tty; else exec 3</dev/null; fi
   docker exec $tty -u "$user" -e XDG_RUNTIME_DIR="/run/user/$(id -u)" -e HOME="/home/$user" -e USER="$user" -e LANG=C.UTF-8 \
-    -e CATHOUSE_ON_MAC=1 -e CATHOUSE_AGENTS="$agents" -e CATHOUSE_BIND=0.0.0.0 -e CATHOUSE_PORTS="$MAC_PORTS" \
+    -e CATHOUSE_ON_MAC=1 -e CATHOUSE_REF="$([ -e "$src/.git" ] && echo own || echo "${CATHOUSE_REF:-}")" -e CATHOUSE_UPDATING -e CATHOUSE_AUTO -e CATHOUSE_AGENTS="$agents" -e CATHOUSE_BIND=0.0.0.0 -e CATHOUSE_PORTS="$MAC_PORTS" \
     -e CATHOUSE_YES="${CATHOUSE_YES:-0}" -e CATHOUSE_FRESH_BASE="${CATHOUSE_FRESH_BASE:-0}" -e CATHOUSE_POOL="${CATHOUSE_POOL:-15GiB}" cathouse sh /opt/cathouse/install.sh <&3
   docker exec -u "$user" -e HOME="/home/$user" cathouse sh -c 'git config --global --replace-all credential.https://github.com.helper "!$HOME/.local/bin/cathouse git-login"'
-  mkdir -p "$HOME/.local/bin"; cp "$src/mac/cathouse" "$HOME/.local/bin/cathouse"; chmod +x "$HOME/.local/bin/cathouse"
+  docker exec -u "$user" cathouse sh -c 'printf "%s\n" "$1" >"/home/$2/.config/cathouse/image"' sh "$image" "$user"
+  mkdir -p "$HOME/.local/bin"; cp "$src/mac/cathouse" "$HOME/.local/bin/cathouse.new"; chmod +x "$HOME/.local/bin/cathouse.new"
+  mv -f "$HOME/.local/bin/cathouse.new" "$HOME/.local/bin/cathouse"   # not in place, as the old one may be running this
+  agent=$HOME/Library/LaunchAgents/io.github.alimohammed1624.cathouse.plist; mkdir -p "${agent%/*}"   # for updates by itself
+  cat >"$agent" <<P
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>io.github.alimohammed1624.cathouse</string>
+<key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>exec "\$HOME/.local/bin/cathouse" touchup --auto</string></array>
+<key>StartInterval</key><integer>7200</integer><key>ProcessType</key><string>Background</string></dict></plist>
+P
+  [ -n "${CATHOUSE_UPDATING:-}" ] || { launchctl bootout "gui/$(id -u)" "$agent"; launchctl bootstrap "gui/$(id -u)" "$agent"; } >/dev/null 2>&1 || true
   "$HOME/.local/bin/cathouse" mac-env || true   # T3 Code's chats need these before the command is first used
   case ":$PATH_BEFORE:" in *":$HOME/.local/bin:"*) ;; *) say "Add ~/.local/bin to your PATH to use the cathouse command." ;; esac
 }
@@ -235,7 +252,7 @@ linux_agents() {
   mkdir -p "$HOME/.local/bin"
   for agent in $CATHOUSE_AGENTS; do
     if [ "$agent" = codex ]; then CATHOUSE_CODEX=latest; export CATHOUSE_CODEX; continue; fi   # setup.sh gets that one
-    if have "$agent"; then say "Updating $agent for Linux..."; linux_agent "$agent" || true; else say "Installing $agent for Linux..."; fi
+    if have "$agent"; then [ -n "${CATHOUSE_UPDATING:-}" ] || { say "Updating $agent for Linux..."; linux_agent "$agent" || true; }; else say "Installing $agent for Linux..."; fi
     tries=0
     until have "$agent"; do
       tries=$((tries + 1))
@@ -283,6 +300,8 @@ main() {
   done
   if [ -n "${CATHOUSE_ON_MAC:-}" ]; then
     has_pool || sudo sh -c "$prepare_system" cathouse "$(id -un)" "$CATHOUSE_POOL" ""
+  elif [ -n "${CATHOUSE_AUTO:-}" ]; then   # an update by itself never uses sudo
+    [ -z "$packages" ] && has_pool || later "this version needs to change something on this computer."
   elif [ -n "$packages" ] || ! has_pool || needs_repair; then
     [ -d "/lib/modules/$(uname -r)" ] || die "this computer's kernel was updated since it started. Restart it, then run this again."
     say "cathouse needs to change a few things on this computer, using sudo:"
@@ -311,6 +330,7 @@ main() {
   fi
   running=$(systemctl --user is-active cathouse 2>/dev/null) || true
   CATHOUSE_T3=$t3 bash "$src/setup.sh" </dev/null
+  [ -z "${CATHOUSE_UPDATING:-}" ] || return 0   # bin/cathouse-update does the rest
 
   env=$HOME/.config/cathouse/env
   if ! grep -qE '^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN|CATHOUSE_CODEX_)' "$env" && has_tty && [ "${CATHOUSE_YES:-0}" != 1 ]; then
