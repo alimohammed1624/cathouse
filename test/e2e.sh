@@ -452,6 +452,60 @@ HOME=$u/home PATH=$u/fake:$PATH CATHOUSE_T3_HOME=$u/t3 XDG_RUNTIME_DIR=$u/run CA
 check "uninstalling leaves working copies exactly as they were" "$(list) $(git -C "$copy/nested" status -s)" "$before ?? draft"
 check "and still removes the history" "$(ls "$u/t3")" "worktrees"
 
+# Chats without a project that begin with a link. Settling has no command, so that's written to T3 Code's database as its server would.
+cleanup; T1= T2= T3= T4=
+SCR=$B/scratch; mkdir -p "$SCR"; t3 project add --base-dir "$B" "$SCR" </dev/null >/dev/null 2>&1
+mkdir "$W/www"; git clone -q --bare "$W/one" "$W/www/far.git"; git -C "$W/www/far.git" update-server-info
+(cd "$W/www" && exec python3 -m http.server 8479 --bind 127.0.0.1 >/dev/null 2>&1) & www=$!; far=http://127.0.0.1:8479
+linked() { timeout $D t3 thread start --base-dir "$B" "$SCR" "$1" --title "$2" --provider "${3:-claudeAgent}" --model "${4:-claude-sonnet-5-6}" --wait --json </dev/null 2>/dev/null | head -1 >"$W/linked"; T4=$(jq -r .threadId "$W/linked"); at=$(db "select json_extract(payload_json,'\$.worktreePath') from orchestration_v2_projection_threads where thread_id='$T4'"); }
+db() { sqlite3 -cmd ".timeout 9000" "$B/userdata/statev2.sqlite" "$1"; }
+settle() { # thread command-id
+  db "update orchestration_v2_projection_threads set payload_json=json_set(payload_json,'\$.settledOverride','settled') where thread_id='$1';
+      insert into orchestration_command_receipts(command_id,aggregate_kind,aggregate_id,command_type,accepted_at,result_sequence,status) values('$2','thread','$1','thread.settle',strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hour'),(select max(result_sequence)+1 from orchestration_command_receipts),'accepted')"; }
+linked "$far/far.git have a look
+RUN: git log --format=%s; git remote get-url origin" "link-$X"
+check "a link in the first message is cloned before the agent starts" "$(jq -r .reply "$W/linked")" "i
+$far/far.git"
+check "lineup names the repository" "$("$C" lineup)" "127.0.0.1/8479/far"
+"$C" clean; check "an open chat keeps its clone" "$(ls -A "$at")" ".git"
+say "$T4" "RUN: echo draft >draft; echo ok" >/dev/null; settle "$T4" "server:auto-settle:$T4:x"; "$C" clean >"$W/kept"
+check "settled by T3 Code, unsaved work is kept" "$(cat "$at/draft") $(cat "$W/kept")" "draft 127.0.0.1/8479/far: kept, because it has uncommitted changes"
+check "and lineup says why" "$("$C" lineup)" "(settled, kept for uncommitted changes)"
+settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null
+check "settled by you, everything goes" "$(ls -d "$at") [$(ls -A "$at")] [$(state "$T4")]" "$at [] []"
+check "writing in it again brings a new clone" "$(say "$T4" "RUN: git log --format=%s; ls")" "RESULT: i"
+db "update orchestration_v2_projection_threads set deleted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hour') where thread_id='$T4'"; "$C" clean >/dev/null
+check "and once the chat is deleted nothing is left" "[$(ls -d "$at" 2>/dev/null)] [$(state "$T4")] [$(ls "$B/clones" | grep "^${at##*/}")]" "[] [] []"
+linked "$far/far.git
+RUN: git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m mine; sudo mkdir -p owned/by; sudo touch owned/by/root; echo owned >>.git/info/exclude; echo ok" "commit-$X"
+settle "$T4" "server:auto-settle:$T4:y"; check "an unpushed commit is kept too" "$("$C" clean)" "unpushed commits"
+git -C "$at" tag mine; git -C "$at" reset -q --hard origin/main; "$C" clean; check "even when only a tag has it" "$("$C" lineup | grep -c "kept for unpushed")" "1"
+git -C "$at" tag -d mine >/dev/null; git -C "$at" config status.showUntrackedFiles no; touch "$at/new"; "$C" clean; check "and files that Git was told not to mention" "$("$C" lineup)" "kept for uncommitted"
+settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check "files that belong to root don't get in the way" "$(ls -d "$at") [$(ls -A "$at")]" "$at []"
+echo note >"$at/note"; say "$T4" "RUN: true" >/dev/null; check "what's put in an emptied folder stays" "$(cat "$at/note")" "note"
+"$C" rm "$T4"; linked "$far/far.git
+RUN: sudo mkdir -p owned/by; sudo touch owned/by/root; echo ok" "gone-$X"; "$C" rm "$T4"
+db "update orchestration_v2_projection_threads set deleted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hour') where thread_id='$T4'"; settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null
+check "not even when their container is gone" "[$(ls -d "$at" 2>/dev/null)] [$(state "$T4")] [$(ls "$B/clones" | grep "^${at##*/}")]" "[] [] []"
+linked "$far/far.git hello" "link2-$X"; mkdir "$W/mine"; echo mine >"$W/mine/file"; mv "$at" "$W/moved"; ln -s "$W/mine" "$at"
+settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check "nothing is left half-deleted" "[$(ls "$B/clones" | grep -E "trash|tried|part")]" "[]"
+check "a link in place of a clone isn't followed" "$(cat "$W/mine/file") $(ls "$W/moved/.git/HEAD")" "mine $W/moved/.git/HEAD"; rm "$at"; "$C" rm "$T4" >/dev/null 2>&1
+linked "$far/far.git
+RUN: ls" "clean-$X"; settle "$T4" "server:auto-settle:$T4:z"; "$C" clean >/dev/null; check "settled by T3 Code with nothing to save, it goes" "$(git -C "$at" log 2>&1 | grep -c "not a git") [$(ls -A "$at")] [$(state "$T4")]" "1 [] []"
+linked "$far/nothing.git hello" "missing-$X"; check "a repository that isn't there is explained" "$(jq -r .error "$W/linked")" "cathouse: couldn't get 127.0.0.1/8479/nothing: it doesn't exist"
+"$C" rm "$T4" >/dev/null 2>&1; linked "RUN: ls -A; echo empty" "plain-$X"; check "a chat without a link stays empty" "$(jq -r .reply "$W/linked")" "RESULT: empty"
+settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check "and its folder is never deleted" "$(ls -d "$at")" "$at"
+"$C" rm "$T4"; rmdir "$at"; T4=; kill $www
+
+# The services, all at once.
+units="cathouse cathouse-ui cathouse-ports cathouse-clean.timer"; now() { systemctl --user "$1" $units | sort -u | paste -sd' '; }
+"$C" services stop >/dev/null 2>&1; check "stops the services" "$(now is-active) $(now is-enabled)" "inactive enabled"
+"$C" byappointment >/dev/null 2>&1; "$C" turnon >/dev/null 2>&1; check "starts them, even when they're disabled" "$(now is-active) $(now is-enabled)" "active disabled"
+"$C" services enable >/dev/null 2>&1; check "enables them again" "$(now is-active) $(now is-enabled)" "active enabled"
+check "and says how they're doing" "$("$C" services | grep -c "running  yes$")" "4"
+check "the other names do the same" "$("$C" turnoff 2>/dev/null | grep -c "stopped  yes$") $("$C" turnon | grep -c "running  yes$") $("$C" everynight | cmp - <("$C" mood) && echo same)" "4 4 same"
+check "explains a wrong word" "$("$C" services restrat 2>&1; echo "exit=$?")" "exit=2"
+
 # Closing a chat, or losing its wrapper, must also stop what it runs in the container.
 n=$("$C" name "$p"); mkfifo "$W/in"
 for sig in TERM KILL; do

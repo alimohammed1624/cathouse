@@ -16,6 +16,11 @@
 | `cathouse checkout` | `rm` | Remove it, but keep your files and the agent's memory |
 | `cathouse housekeeping` | `clean` | Clean up. Runs by itself every minute. |
 | `cathouse frontdesk` | `ui` | Do all of this from a web page |
+| `cathouse mood` | `services` | See if the house is ready for company |
+| `cathouse turnon` | `services start` | Start everything in the background |
+| `cathouse turnoff` | `services stop` | Stop it all |
+| `cathouse everynight` | `services enable` | Start by itself, whenever the computer does |
+| `cathouse byappointment` | `services disable` | Only start when you ask |
 
 <p align="center">
   <img alt="Demo: listing sessions in a terminal, running Claude in a new one, then keeping one session on and stopping another from the web page" src="docs/demo.gif" width="860">
@@ -175,6 +180,23 @@ Containers stop after 30 idle minutes and start again when you next use them. An
 running command, a preview in use or an `overnight` keeps one going. Something left in the background, such as
 `nohup` or `tmux`, doesn't, so use `overnight` for that.
 
+## Closing time
+
+cathouse keeps a few services running in the background: the T3 Code server, the front desk, housekeeping, and
+the one that makes dev servers reachable.
+
+```sh
+cathouse mood            # how they're doing
+cathouse turnoff         # until you turn them on, or restart the computer
+cathouse turnon
+cathouse byappointment   # don't start by themselves any more
+cathouse everynight      # do
+```
+
+`byappointment` doesn't stop what's running and `everynight` doesn't start it: they only decide what happens at the next
+start. Turning everything off ends what agents are doing in T3 Code, but sessions in a terminal carry on. Running the
+installer puts everything back on.
+
 ## House rules
 
 - **Limited capacity.** Each container gets up to 2 CPUs, 2 GB of memory and 10 GB of disk. When the
@@ -228,6 +250,13 @@ chat gets its own container automatically, and they all show up as a single mach
 4. Say something. The chat gets its own Git worktree and container, and starts working. Chats without a
    project work too, in a folder of their own.
 
+**Just passing through?** For a repo you don't want to keep around, start a chat with **No project** and begin with its link:
+
+> github.com/owner/repo fix the login bug
+
+cathouse clones it before the agent starts, and nothing else needs setting up. When you're done, settle the chat
+and the clone goes with its container about a minute later. See [Good to know](#room-service) for what happens to unpushed work.
+
 Archive or delete a chat and its container goes. A deleted chat disappears from T3 Code, but the agent's own
 transcript stays in `~/.t3-cathouse` with the others. T3 Code asks separately whether to delete the chat's
 worktree.
@@ -242,7 +271,18 @@ worktree.
 - Each chat needs its own worktree, which is the default. A chat set to use the project's current
   checkout is refused, and so is one in a project that isn't a Git repository.
 - Use the providers the installer sets up. Ones you add yourself can bypass cathouse.
-- Push from the app's Git menu. The file viewer, Git actions and browser run outside the containers. On a Mac,
+- **Settling or deleting a chat that began with a repo link deletes its clone, including work you didn't push.** If T3 Code or
+  an agent settles it, for example after a quiet week or a merged pull request, a clone with uncommitted changes, a stash or
+  unpushed commits is kept, and `cathouse lineup` says why. Delete the chat to let go of it. Archiving keeps it too. Ignored files don't
+  count as work. Carry on in a settled chat and it gets a new clone, so its empty folder stays until you delete the chat.
+- Only the link in a chat's first message counts, and only without a project. It's read by plain code, not by a model. Links to GitHub, GitLab,
+  Bitbucket and Codeberg work, and so does any address ending in `.git`. A link to a branch opens that branch. Private repos need a Git login on
+  this computer that works without asking: a saved password or token, or an SSH key.
+- T3 Code has no Git menu in a chat without a project. Ask the agent to open a pull request instead. T3 Code pushes the branch with your
+  own login and shows the pull request beside the chat.
+- On a Mac, the Linux side has no Git login, so a link only works for public repos and nothing can be pushed from there. Add the repo as a
+  project to do more.
+- Push from the app's Git menu in other chats. The file viewer, Git actions and browser run outside the containers. On a Mac,
   push a chat's branch from the Mac instead, as the menu has no access to your GitHub login there.
 - With Codex installed, T3 Code uses it for every chat's automatic title and branch name. That doesn't work here,
   so each new chat warns that its branch couldn't be renamed. It's harmless.

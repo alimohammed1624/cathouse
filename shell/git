@@ -1,6 +1,19 @@
 #!/bin/bash
 # Git inside a container. A session sees only its own worktree, so to Git the project's others look deleted.
 # Cleaning them up from in here would unregister worktrees that other sessions are using.
+# It also tells an agent what to do when a login is needed, or it asks you for one. Git runs this file again for that, in place of a prompt or ssh.
+case ${1:-} in "Username for "*|"Password for "*|--cathouse-no-login)
+  echo "cathouse: your Git login stays outside this container, so Git can't sign in from here. That's on purpose: don't ask for a token or key." >&2
+  if [ -n "${T3CODE_THREAD_ID:-}" ]; then
+    echo "cathouse: to push, commit and then call T3 Code's pull_request_create tool. It pushes this branch with the user's own login and opens a pull request. If that fails, ask the user to push." >&2
+  else echo "cathouse: commit here, and ask the user to push from outside." >&2; fi
+  exit 255 ;;
+esac
+if [ ! -t 0 ]; then
+  export GIT_ASKPASS=${GIT_ASKPASS:-/usr/local/bin/git}
+  [ -n "${GIT_SSH_COMMAND:-}${GIT_SSH:-}${SSH_AUTH_SOCK:-}" ] || [ -e ~/.ssh ] || /usr/bin/git config --get core.sshCommand >/dev/null 2>&1 ||
+    export GIT_SSH_COMMAND="/usr/local/bin/git --cathouse-no-login" GIT_SSH_VARIANT=simple
+fi
 args=("$@"); i=0; there=()
 while [[ ${args[i]:-} == -* ]]; do   # options before the command, such as -C folder
   [ "${args[i]}" != -C ] || there+=("${args[i + 1]:-.}")
@@ -19,6 +32,13 @@ for _ in 1 2 3 4 5; do
   [[ $to != !* ]] || break
   read -ra to <<<"$to"; words=("${to[@]}" "${words[@]:1}")
 done
+# An agent that's given a link may not notice that the repository is here already. Work in a second copy would go with the container.
+if [ "${words[0]}" = clone ] && [ -n "${T3CODE_THREAD_ID:-}" ]; then
+  plain() { sed -E 's#^[a-z+]+://##; s#^[^/@]*@##; s#^([^/:]+):([^0-9/])#\1/\2#; s#/+$##; s#\.git$##' <<<"${1,,}"; }
+  mine=$(/usr/bin/git config --get remote.origin.url) && here=$(/usr/bin/git rev-parse --show-toplevel 2>/dev/null) && for arg in "${args[@]:i + 1}"; do
+    [ "$(plain "$arg")" != "$(plain "$mine")" ] || { echo "cathouse: that repository is already here, in $here. Work in that folder: anything outside it is lost with this container." >&2; exit 1; }
+  done
+fi
 if [ "${words[0]}" = worktree ]; then
   args=("${args[@]:0:i}" "${words[@]}" "${args[@]:i + 1}")
   case ${args[i + 1]:-} in
