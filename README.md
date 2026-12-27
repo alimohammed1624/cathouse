@@ -16,7 +16,11 @@
 | `cathouse checkout` | `rm` | Remove it, but keep your files and the agent's memory |
 | `cathouse housekeeping` | `clean` | Clean up. Runs by itself every minute. |
 | `cathouse frontdesk` | `ui` | Do all of this from a web page |
-| `cathouse doors` | `services` | Open or close the whole house: see below |
+| `cathouse mood` | `services` | See if the house is ready for company |
+| `cathouse turnon` | `services start` | Start everything in the background |
+| `cathouse turnoff` | `services stop` | Stop it all |
+| `cathouse everynight` | `services enable` | Start by itself, whenever the computer does |
+| `cathouse byappointment` | `services disable` | Only start when you ask |
 
 <p align="center">
   <img alt="Demo: listing sessions in a terminal, running Claude in a new one, then keeping one session on and stopping another from the web page" src="docs/demo.gif" width="860">
@@ -182,15 +186,16 @@ cathouse keeps a few services running in the background: the T3 Code server, the
 the one that makes dev servers reachable.
 
 ```sh
-cathouse services           # how they're doing
-cathouse services stop      # until you start them, or restart the computer
-cathouse services start
-cathouse services disable   # don't start by themselves any more
-cathouse services enable
+cathouse mood            # how they're doing
+cathouse turnoff         # until you turn them on, or restart the computer
+cathouse turnon
+cathouse byappointment   # don't start by themselves any more
+cathouse everynight      # do
 ```
 
-As with `systemctl`, `disable` doesn't stop what's running and `enable` doesn't start it. Stopping ends what
-agents are doing in T3 Code, but sessions in a terminal carry on. Running the installer turns everything back on.
+`byappointment` doesn't stop what's running and `everynight` doesn't start it: they only decide what happens at the next
+start. Turning everything off ends what agents are doing in T3 Code, but sessions in a terminal carry on. Running the
+installer puts everything back on.
 
 ## House rules
 

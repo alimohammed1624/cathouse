@@ -488,7 +488,8 @@ RUN: sudo mkdir -p owned/by; sudo touch owned/by/root; echo ok" "gone-$X"; "$C" 
 db "update orchestration_v2_projection_threads set deleted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hour') where thread_id='$T4'"; settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null
 check "not even when their container is gone" "[$(ls -d "$at" 2>/dev/null)] [$(state "$T4")] [$(ls "$B/clones" | grep "^${at##*/}")]" "[] [] []"
 linked "$far/far.git hello" "link2-$X"; mkdir "$W/mine"; echo mine >"$W/mine/file"; mv "$at" "$W/moved"; ln -s "$W/mine" "$at"
-settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check "a link in place of a clone isn't followed" "$(cat "$W/mine/file") $(ls "$W/moved/.git/HEAD")" "mine $W/moved/.git/HEAD"; rm "$at"; "$C" rm "$T4" >/dev/null 2>&1
+settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check "nothing is left half-deleted" "[$(ls "$B/clones" | grep -E "trash|tried|part")]" "[]"
+check "a link in place of a clone isn't followed" "$(cat "$W/mine/file") $(ls "$W/moved/.git/HEAD")" "mine $W/moved/.git/HEAD"; rm "$at"; "$C" rm "$T4" >/dev/null 2>&1
 linked "$far/nothing.git hello" "missing-$X"; check "a repository that isn't there is explained" "$(jq -r .error "$W/linked")" "cathouse: couldn't get 127.0.0.1/8479/nothing: it doesn't exist"
 "$C" rm "$T4" >/dev/null 2>&1; linked "RUN: ls -A; echo empty" "plain-$X"; check "a chat without a link stays empty" "$(jq -r .reply "$W/linked")" "RESULT: empty"
 settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check "and its folder is never deleted" "$(ls -d "$at")" "$at"
@@ -497,9 +498,10 @@ settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check
 # The services, all at once.
 units="cathouse cathouse-ui cathouse-ports cathouse-clean.timer"; now() { systemctl --user "$1" $units | sort -u | paste -sd' '; }
 "$C" services stop >/dev/null 2>&1; check "stops the services" "$(now is-active) $(now is-enabled)" "inactive enabled"
-"$C" doors disable >/dev/null 2>&1; "$C" services start >/dev/null 2>&1; check "starts them, even when they're disabled" "$(now is-active) $(now is-enabled)" "active disabled"
+"$C" byappointment >/dev/null 2>&1; "$C" turnon >/dev/null 2>&1; check "starts them, even when they're disabled" "$(now is-active) $(now is-enabled)" "active disabled"
 "$C" services enable >/dev/null 2>&1; check "enables them again" "$(now is-active) $(now is-enabled)" "active enabled"
 check "and says how they're doing" "$("$C" services | grep -c "running  yes$")" "4"
+check "the other names do the same" "$("$C" turnoff 2>/dev/null | grep -c "stopped  yes$") $("$C" turnon | grep -c "running  yes$") $("$C" everynight | cmp - <("$C" mood) && echo same)" "4 4 same"
 check "explains a wrong word" "$("$C" services restrat 2>&1; echo "exit=$?")" "exit=2"
 
 # Closing a chat, or losing its wrapper, must also stop what it runs in the container.

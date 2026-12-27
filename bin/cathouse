@@ -10,8 +10,11 @@
   rm,      checkout <session>              remove it; its project files and agent history stay
   ui,      frontdesk                       open the web controls
   clean,   housekeeping                    stop idle containers, and remove those of archived or deleted T3 Code chats
-  services, doors [start|stop|enable|disable]
-                                           start or stop what runs in the background, or choose whether it starts by itself
+  services,         mood                   see whether everything in the background is running
+  services start,   turnon                 start it
+  services stop,    turnoff                stop it, until you start it or restart the computer
+  services enable,  everynight             start it by itself, whenever the computer starts
+  services disable, byappointment          only start it when you ask
   name <session>                           print the container name
   exec <session> <folder> <command...>     run a command inside it, with this environment's agent settings
 <session> is a project folder, a container name from `cathouse ls`, a T3 Code thread ID, or any name you choose."""
@@ -627,29 +630,6 @@ def download(part, url, branch):
     return run_git(part, "rev-list", "--no-walk", "--all", "--not", "--remotes").stdout.split()
 
 
-@contextlib.contextmanager
-def opened(folder_, about):
-    """The very folder that was cloned into, or None if something else has taken its place."""
-    handle = None
-    with contextlib.suppress(OSError):
-        handle = os.open(folder_, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        yield handle if handle is not None and os.fstat(handle).st_ino == about.get("id") else None
-    finally:
-        if handle is not None:
-            os.close(handle)
-
-
-def empty(handle):
-    """Leaves only what this computer's user isn't allowed to delete. Never follows a link."""
-    for name in os.listdir(handle):
-        try:
-            os.unlink(name, dir_fd=handle)
-        except OSError:
-            shutil.rmtree(name, ignore_errors=True, dir_fd=handle)
-    return not os.listdir(handle)
-
-
 def unsaved(folder_, had):
     """Why deleting a clone would lose work, or None. If Git can't tell for certain, that's a reason too."""
     if not os.listdir(folder_):
@@ -664,7 +644,7 @@ def unsaved(folder_, had):
             return "work that Git can't check"
     for top, dirs, files in os.walk(folder_ + "/.git/modules"):   # what submodules have checked out is covered by the first check
         if "HEAD" in files:
-            for args in (("stash", "list"), ("rev-list", "-n1", "HEAD", "--all", "--not", "--remotes")):
+            for args in (("stash", "list"), ("rev-list", "-n1", "HEAD", "--branches", "--not", "--remotes")):
                 done = run_git(top, f"--git-dir={top}", *args)
                 if done.stdout.strip() or done.returncode:
                     return "work in a submodule"
@@ -699,69 +679,81 @@ def finished(thread, folder_):
     return None if not ends else "chosen" if all(ends) else "automatic"
 
 
-FOREIGN = "files that belong to another user"
+def set_aside(folder_, about):
+    """Takes a clone out of its chat's folder in one step, so nothing that's added later can go with it. Returns whether it was still there."""
+    ours = lambda path: os.path.lexists(path) and os.lstat(path).st_ino == about.get("id")
+    if not ours(folder_):   # something else has taken its place
+        return False
+    trash = record(folder_, f".{time.time_ns()}.trash")
+    os.rename(folder_, trash)
+    if not ours(trash):
+        os.rename(trash, folder_)
+        return False
+    os.mkdir(folder_)   # T3 Code can't continue a chat without its folder
+    return True
 
 
-def scrub(folder_, thread, room):
-    """Docker or sudo in a container makes files that belong to root, which only a container can delete."""
-    if not room:   # the chat's own is gone already
-        incus("copy", BASE, name_of(thread), "-c", f"user.cathouse.thread={thread}", "-c", "user.cathouse.unfinished=true", "-c", "boot.autostart=false", timeout=900)
-        room = look(name_of(thread))
-        room.attach("work", "disk", source=folder_, path=folder_, shift=str(not from_mac(folder_)).lower())
-    if not room.running:
-        incus("start", room.name)
-    inside(room.name, 'find "$1" -xdev -mindepth 1 -delete', folder_)
+def burn(trash):
+    """Deletes a clone that was set aside. Docker or sudo in its container may have made files that belong to root, which only a container can delete."""
+    tried = trash.with_suffix(".tried")
+    if tried.exists() and time.time() - tried.stat().st_mtime < 3600:
+        return
+    shutil.rmtree(trash, ignore_errors=True)
+    if not trash.exists():
+        return
+    tried.touch()   # if this fails, there's another go in an hour
+    name = name_of(f"trash:{trash}")
+    if look(name):
+        incus("delete", "-f", name)
+    try:
+        incus("copy", BASE, name, "-c", "user.cathouse.unfinished=true", "-c", "user.cathouse.extra=true", "-c", "boot.autostart=false", timeout=900)
+        look(name).attach("work", "disk", source=str(trash), path="/trash", shift=str(not from_mac(trash)).lower())
+        incus("start", name)
+        inside(name, "find /trash -xdev -mindepth 1 -delete")
+    finally:
+        with contextlib.suppress(IncusError):
+            incus("delete", "-f", name)
+    os.rmdir(trash)
+    tried.unlink()
 
 
 def discard(folder_, about, running):
     """Deletes a finished chat's clone and container, unless that would lose work nobody chose to lose."""
     thread, chats = about["thread"], sharing(about["thread"], folder_)
-    deleted = all(gone for _, gone in chats)
-    names = {name_of(other) for other, _ in chats} & running
-    if about.get("gone") and not deleted and not names:
-        return
-    if not (ended := finished(thread, folder_)):
-        if about.pop("kept", None):
-            note_clone(folder_, **about)
+    deleted, names = all(gone for _, gone in chats), {name_of(other) for other, _ in chats} | {name_of(thread)}
+    if about.get("gone") and not deleted and not names & running:
         return
     with contextlib.ExitStack() as locks:
-        if not all(locks.enter_context(hold(name, wait=False)) for name in names - {name_of(thread)}):
+        if not all([locks.enter_context(hold(name, wait=False)) for name in sorted(names)]):   # one is in use right now
             return
         found = [room for name in names if (room := look(name))]
         if not deleted and any(room.running and activity(room)[0] is None for room in found):
             return
-        with opened(folder_, about) as handle:
-            ours = handle is not None
-            if ours and not about.get("gone"):   # once that's done, anything in there is somebody's
-                why = unsaved(folder_, about.get("had", [])) if ended == "automatic" else None
-                if finished(thread, folder_) != ended:   # checking can take a while
-                    return
-                if not why and not empty(handle) and about.get("kept") != FOREIGN:   # tried before
-                    with contextlib.suppress(IncusError):
-                        scrub(folder_, thread, next((room for room in found if "work" in room.devices), None))
-                if not why and os.listdir(handle):
-                    why = FOREIGN
-                if why:
-                    if about.get("kept") != why:
-                        note_clone(folder_, **{**about, "kept": why})
-                        print(f"{short(about['url'])}: kept, because it has {why}")
-                    if deleted:
-                        for name in names | {name_of(thread)}:
-                            if room := look(name):
-                                forget(room)
-                    return
-        # T3 Code can't continue a chat without its folder, so an empty one stays. A new message brings the clone back.
-        note_clone(folder_, thread=thread, url=about["url"], gone=True)
-        shutil.rmtree(record(folder_, ".part"), ignore_errors=True)
-        for name in names | {name_of(thread)}:
-            if room := look(name):
-                forget(room)
-        if deleted:
+        if not (ended := finished(thread, folder_)):
+            if about.pop("kept", None):
+                note_clone(folder_, **about)
+            return
+        if not about.get("gone"):   # once that's done, anything in there is somebody's
+            why = unsaved(folder_, about.get("had", [])) if ended == "automatic" and os.path.isdir(folder_) else None
+            if finished(thread, folder_) != ended:   # checking can take a while
+                return
+            if why:
+                if about.get("kept") != why:
+                    note_clone(folder_, **{**about, "kept": why})
+                    print(f"{short(about['url'])}: kept, because it has {why}")
+            else:
+                moved = set_aside(folder_, about)
+                note_clone(folder_, thread=thread, url=about["url"], gone=True)   # a new message brings it back
+                print(f"{short(about['url'])}: " + ("removed" if moved or not about.get("id") else "its folder isn't the one that was cloned into, so that stays"))
+            if why and not deleted:
+                return
+        for room in found:
+            forget(room)
+        if deleted and clone_at(folder_).get("gone"):
+            shutil.rmtree(record(folder_, ".part"), ignore_errors=True)
             with contextlib.suppress(OSError):   # only if it's empty
                 os.rmdir(folder_)
             record(folder_).unlink(missing_ok=True)
-        if not about.get("gone"):
-            print(f"{short(about['url'])}: " + ("removed" if ours else "its container is removed, but its folder isn't the one that was cloned into, so that stays"))
 
 
 def commands(name):
@@ -1059,11 +1051,17 @@ def clean():
         folder_ = f"{SCRATCH}/{path.stem}"
         try:
             if about := clone_at(folder_):
-                with hold(name_of(about["thread"]), wait=False) as free, locked("clone-" + path.stem, wait=False) as alone_:
-                    if free and alone_ and (about := clone_at(folder_)):
+                with locked("clone-" + path.stem, wait=False) as free:
+                    if free and (about := clone_at(folder_)):
                         discard(folder_, about, names)
         except (Failure, OSError) as error:
             print(f"{tidy(folder_)}: {error}", file=sys.stderr)
+            problems += 1
+    for trash in CLONES.glob("*.trash"):
+        try:
+            burn(trash)
+        except (Failure, OSError) as error:
+            print(f"couldn't delete all of {tidy(str(trash))}: {error}", file=sys.stderr)
             problems += 1
     for room in rooms():
         try:
@@ -1196,6 +1194,9 @@ def columns(table):
 SERVICES = {"cathouse.service": "T3 Code server", "cathouse-ui.service": "front desk", "cathouse-ports.service": "dev server addresses", "cathouse-clean.timer": "housekeeping"}
 
 
+HOURS = {"mood": "", "turnon": "start", "turnoff": "stop", "everynight": "enable", "byappointment": "disable"}
+
+
 def systemctl(*args):
     try:
         done = subprocess.run(["systemctl", "--user", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=240)
@@ -1254,7 +1255,11 @@ def main(args):
         if not at(0):
             raise Usage("which session?")
         return print(name_of(at(0)))
-    if command in ("services", "doors"):   # before Incus is needed, as it may be what's wrong
+    if command in HOURS:
+        if rest:
+            raise Usage(f"{command} stands on its own.")
+        return services(HOURS[command])
+    if command == "services":   # before Incus is needed, as it may be what's wrong
         if at(0) not in ("", "status", "start", "stop", "enable", "disable") or len(rest) > 1:
             raise Usage("that's  cathouse services  followed by start, stop, enable or disable, or by nothing to see how they're doing.")
         return services(at(0))

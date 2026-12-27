@@ -643,7 +643,7 @@ def open_ui():
                     time.sleep(3)
             return
         time.sleep(.1)
-    sys.exit("cathouse: the front desk isn’t running. Start it with:  cathouse services start")
+    sys.exit("cathouse: the front desk isn’t running. Start it with:  cathouse turnon")
 
 
 if __name__ == "__main__":
