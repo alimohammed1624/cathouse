@@ -277,8 +277,11 @@ worktree.
   count as work. Carry on in a settled chat and it gets a new clone, so its empty folder stays until you delete the chat.
 - Only the link in a chat's first message counts, and only without a project. It's read by plain code, not by a model. Links to GitHub, GitLab,
   Bitbucket and Codeberg work, and so does any address ending in `.git`. A link to a branch opens that branch. Private repos need a Git login on
-  this computer that works without asking.
-- T3 Code has no Git menu in a chat without a project. Ask the agent to open a pull request instead.
+  this computer that works without asking: a saved password or token, or an SSH key.
+- T3 Code has no Git menu in a chat without a project. Ask the agent to open a pull request instead. T3 Code pushes the branch with your
+  own login and shows the pull request beside the chat.
+- On a Mac, the Linux side has no Git login, so a link only works for public repos and nothing can be pushed from there. Add the repo as a
+  project to do more.
 - Push from the app's Git menu in other chats. The file viewer, Git actions and browser run outside the containers. On a Mac,
   push a chat's branch from the Mac instead, as the menu has no access to your GitHub login there.
 - With Codex installed, T3 Code uses it for every chat's automatic title and branch name. That doesn't work here,
