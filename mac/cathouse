@@ -28,6 +28,13 @@ inside() { # docker-options... -- arguments; waits if the Linux side is still st
       exec "$HOME/.local/bin/cathouse" "$@"' sh "$job" "$@"
 }
 
+# This Mac's GitHub login and variables, for sessions and for T3 Code's chats. The Linux side leaves out what makes no sense there.
+send() {
+  [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || ! command -v gh >/dev/null || GH_TOKEN=$(gh auth token --hostname github.com 2>/dev/null </dev/null) || GH_TOKEN=
+  export GH_TOKEN; perl -e 'print map { "$_=$ENV{$_}\0" } keys %ENV' | inside -i -- mac-env; rm=$?; docker exec cathouse rm -f "$job" >/dev/null 2>&1; return $rm
+}
+case ${1:-} in mac-env) send; exit ;; run|entertain|shell|visit|exec|start|warmup) (send) ;; esac
+
 case ${1:-} in ui|frontdesk)
   reply=$(inside -- ui) || exit 1
   printf '%s\n' "$reply"

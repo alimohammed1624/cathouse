@@ -48,6 +48,7 @@ LIMITS = [
 ]
 COMPUTER = dict(cpus=os.cpu_count(), memory=round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30))
 LIMIT_KEYS = tuple(row[1] for row in LIMITS)
+PASSING = {"github": "CATHOUSE_PASS_GITHUB", "variables": "CATHOUSE_PASS_ENV"}   # both are on unless somebody says otherwise
 changes = threading.Lock()
 SALT = secrets.token_bytes(32)
 
@@ -264,7 +265,7 @@ def status():
     return dict(sessions=rooms, storage=storage() if rooms is not None else None,
                 cleanup=active("cathouse-clean.timer"), models=model_status(env), limits=limit_status(env), customLimits=custom_limits(env), computer=COMPUTER,
                 t3data=(T3_HOME / "userdata/statev2.sqlite").exists(), signing=[p for p in LOGINS if logins[p]["state"] in ACTIVE],
-                limitsRev=revision(env, LIMIT_KEYS),
+                limitsRev=revision(env, LIMIT_KEYS), passing={name: env.get(var, "on").lower() not in ("off", "0", "no", "false") for name, var in PASSING.items()},
                 t3=dict(server=active("cathouse.service"), ports=active("cathouse-ports.service"))
                 if has_t3() else None)
 
@@ -429,6 +430,11 @@ def action(data):
     elif cmd == "limits":
         unchanged(data.pop("rev", None), revision(settings(), LIMIT_KEYS))
         save_limits(data)
+    elif cmd == "passing":
+        if data.get("what") not in PASSING or type(data.get("on")) is not bool:
+            raise Problem("Choose what sessions get.")
+        var = PASSING[data["what"]]
+        update((var,), {var: "on" if data["on"] else "off"})
     elif cmd == "pair" and has_t3():
         output = run(T3, "pair", "--base-dir", T3_HOME, "--ttl", "1h")
         match = re.search(r"https?://[^\s#]+/pair#[^\s]+", output or "")

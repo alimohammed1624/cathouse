@@ -131,6 +131,9 @@ if [ ! -f "$ENVFILE" ]; then
 #ANTHROPIC_AUTH_TOKEN=
 #CATHOUSE_CODEX_URL=http://localhost:8317/v1
 #CATHOUSE_CODEX_KEY=
+# Sessions get your GitHub login from gh, and the variables you have set. Every agent can read them.
+CATHOUSE_PASS_GITHUB=on
+CATHOUSE_PASS_ENV=on
 # Limits for each container.
 CATHOUSE_CPU=2
 CATHOUSE_MEM=2GiB
@@ -192,8 +195,8 @@ if [ -n "$CODEX" ]; then
 fi
 
 # What the base container got later, so that an upgrade brings it too. Its snapshots are replaced, and sessions are copies, so only new ones change.
-if [ "$(incus config get cathouse-base user.cathouse.tools </dev/null)" != 1 ]; then
-  echo "  - adding Git LFS, Docker Compose and more terminals"
+if [ "$(incus config get cathouse-base user.cathouse.tools </dev/null)" != 2 ]; then
+  echo "  - adding GitHub's gh, Git LFS, Docker Compose and more terminals"
   incus stop -f cathouse-base </dev/null >/dev/null 2>&1 || true
   incus start cathouse-base </dev/null
   trap 'incus stop -f cathouse-base </dev/null' ERR
@@ -201,14 +204,14 @@ if [ "$(incus config get cathouse-base user.cathouse.tools </dev/null)" != 1 ]; 
   # /tmp would be in memory, which counts towards the limit and is gone after every stop.
   incus exec cathouse-base --env DEBIAN_FRONTEND=noninteractive -- bash -ec '
     apt-get -o Acquire::Retries=5 update -qq
-    apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends git-lfs docker-compose-v2 docker-buildx python3-venv ncurses-term kitty-terminfo >/dev/null
+    apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends gh git-lfs docker-compose-v2 docker-buildx python3-venv ncurses-term kitty-terminfo >/dev/null
     infocmp -x ghostty | sed "s/^ghostty|/xterm-&/" | tic -x -   # the name Ghostty uses
     git lfs install --system --skip-repo >/dev/null
     systemctl -q mask tmp.mount; apt-get clean' </dev/null
   incus stop cathouse-base </dev/null
   trap - ERR
   for s in $(incus snapshot list cathouse-base -c n -f csv </dev/null); do incus snapshot create --reuse cathouse-base "$s" </dev/null; done
-  incus config set cathouse-base user.cathouse.tools=1 </dev/null
+  incus config set cathouse-base user.cathouse.tools=2 </dev/null
 fi
 
 for place in HOME APP T3 T3_HOME; do declare "u$place=${!place//%/%%}"; done   # as systemd wants them

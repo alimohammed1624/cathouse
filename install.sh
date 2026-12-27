@@ -190,7 +190,9 @@ mac() {
   docker exec $tty -u "$user" -e XDG_RUNTIME_DIR="/run/user/$(id -u)" -e HOME="/home/$user" -e USER="$user" -e LANG=C.UTF-8 \
     -e CATHOUSE_ON_MAC=1 -e CATHOUSE_AGENTS="$agents" -e CATHOUSE_BIND=0.0.0.0 -e CATHOUSE_PORTS="$MAC_PORTS" \
     -e CATHOUSE_YES="${CATHOUSE_YES:-0}" -e CATHOUSE_FRESH_BASE="${CATHOUSE_FRESH_BASE:-0}" -e CATHOUSE_POOL="${CATHOUSE_POOL:-15GiB}" cathouse sh /opt/cathouse/install.sh <&3
+  docker exec -u "$user" -e HOME="/home/$user" cathouse sh -c 'git config --global --replace-all credential.https://github.com.helper "!$HOME/.local/bin/cathouse git-login"'
   mkdir -p "$HOME/.local/bin"; cp "$src/mac/cathouse" "$HOME/.local/bin/cathouse"; chmod +x "$HOME/.local/bin/cathouse"
+  "$HOME/.local/bin/cathouse" mac-env || true   # T3 Code's chats need these before the command is first used
   case ":$PATH_BEFORE:" in *":$HOME/.local/bin:"*) ;; *) say "Add ~/.local/bin to your PATH to use the cathouse command." ;; esac
 }
 
@@ -340,6 +342,7 @@ main() {
       esac
     fi
   fi
+  say "Sessions get your GitHub login from gh, if you have it, and the variables you have set. Agents can use and read them. To turn that off:  cathouse frontdesk"
   for agent in claude codex pi opencode; do ! have "$agent" || break; done
   case ":$PATH_BEFORE:" in *":$HOME/.local/bin:"*) ;; *) [ -n "${CATHOUSE_ON_MAC:-}" ] || say "Open a new terminal first, so it can find the cathouse command. If it still can't, add ~/.local/bin to your PATH." ;; esac
   if [ ! -x "$t3" ]; then

@@ -23,6 +23,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shlex
@@ -79,7 +80,7 @@ def load_settings():
     elif any(saved.get(key) for key in codex):
         env.pop(codex[1], None)
     for key, value in saved.items():
-        if not key.startswith("CATHOUSE_") or not env.get(key):
+        if not key.startswith("CATHOUSE_") or not env.get(key) or key.startswith("CATHOUSE_PASS_") and env.get("T3CODE_THREAD_ID"):   # its server may have started before a change
             env[key] = value
     for key in ("ANTHROPIC_BASE_URL", "CATHOUSE_CODEX_URL"):   # some proxies print 0.0.0.0 as their address
         if env.get(key):
@@ -1009,6 +1010,79 @@ PASSED_ON = re.compile(r"CODEX_HOME|CODEX_INTERNAL_ORIGINATOR_OVERRIDE|CATHOUSE_
                        r"|ANTHROPIC_.*|CLAUDE_.*|CLAUDECODE|T3CODE_(THREAD_ID|PROJECT_ROOT|WORKTREE_PATH)|(MCP|DISABLE|ENABLE|MAX)_.*|LANG|TERM|COLORTERM")
 
 
+# What only means something on this computer, or is set for a session on purpose. Everything else you have set goes along.
+OWN = re.compile(r"PATH|HOME|USER|LOGNAME|SHELL|SHLVL|_|PWD|OLDPWD|HOST|HOSTNAME|HOSTTYPE|OSTYPE|MACHTYPE|MAIL|TMPDIR|TMP|TEMP|TERM.*|COLORTERM|COLUMNS|LINES|LANG|LANGUAGE|LC_.*|LS_?COLORS|P9K_.*|POWERLEVEL.*"
+                 r"|EDITOR|VISUAL|PAGER|BROWSER|DISPLAY|WAYLAND_.*|XAUTHORITY|XDG_.*|XPC_.*|__.*|DBUS_.*|DESKTOP_.*|GNOME_.*|GTK_.*|QT_.*|KDE_.*|GDM.*|SESSION_.*|WINDOWID|ICEAUTHORITY"
+                 r"|SSH_.*|GPG_.*|SUDO_.*|LD_.*|DYLD_.*|BASH.*|ZDOTDIR|ZSH.*|FPATH|ENV|PS[0-9]|PROMPT.*|HIST.*|LESS.*|MANPATH|INFOPATH|IFS|GIT_.*|NODE_OPTIONS|NODE_CHANNEL_.*|PYTHONPATH|PYTHONHOME|VIRTUAL_ENV.*"
+                 r"|INVOCATION_ID|JOURNAL_STREAM|MANAGERPID.*|SYSTEMD_.*|NOTIFY_SOCKET|LISTEN_.*|MEMORY_PRESSURE_.*|CREDENTIALS_DIRECTORY|DOCKER_.*|TMUX.*|STY|KITTY_.*|ITERM_.*|VTE_.*|WEZTERM_.*|GHOSTTY_.*|ALACRITTY_.*|VSCODE_.*|ELECTRON_.*"
+                 r"|CATHOUSE.*|T3.*|CLAUDE.*|ANTHROPIC_.*|CODEX_.*|OPENCODE.*|PI_.*|MCP_.*")
+
+
+def switched(name):   # both are on unless somebody says otherwise
+    return (env.get(name) or "on").lower() not in ("off", "0", "no", "false")
+
+
+def portable(variables):
+    """Leaves out what a container can't use: a file, socket or proxy on this computer. And a Claude plan's token, whatever it's called, as it's only for Claude Code."""
+    return {name: value for name, value in variables.items() if value and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and not OWN.fullmatch(name)
+            and not re.match(r"~?/|file:|unix:|sk-ant-oat", value) and not (name.lower().endswith("_proxy") and re.search(r"\blocalhost\b|\b127\.|\[?::1", value))}
+
+
+def from_shell():
+    """T3 Code's server isn't started from your shell, so it doesn't have what you set there. Asks your shell, now and then."""
+    kept = RUN / "shell-env"
+    with contextlib.suppress(OSError, ValueError):
+        if time.time() - kept.stat().st_mtime < 600:
+            return json.loads(kept.read_text())
+    found = {}
+    clean = {name: env[name] for name in ("HOME", "USER", "LOGNAME", "PATH", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if name in env}
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):   # it may ask something, or never end
+        shell = pwd.getpwuid(UID).pw_shell or "/bin/sh"
+        done = subprocess.run([shell, "-ilc", "/usr/bin/python3 -Ic 'import json, os; print(\"\\n@\" + json.dumps(dict(os.environ)))'"], env={**clean, "SHELL": shell, "TERM": "dumb"},
+                              cwd=HOME, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, start_new_session=True)
+        found = portable(json.loads(done.stdout.rpartition(b"\n@")[2]))
+    save(kept, found)
+    return found
+
+
+def save(path, variables):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as file:   # only this user can read it
+        json.dump(variables, file)
+    os.replace(file.name, path)
+
+
+SENT = Path(HOME, ".config/cathouse/mac-env")   # what a Mac's cathouse command last sent along
+
+
+def yours():
+    """Your GitHub login and variables, for a session."""
+    if MAC:
+        with contextlib.suppress(OSError, ValueError):
+            here = json.loads(SENT.read_text())
+            return allowed(here, here.get("GH_TOKEN"))
+        return {}
+    here = from_shell() if env.get("T3CODE_THREAD_ID") else portable(env)
+    token = here.get("GH_TOKEN") or here.get("GITHUB_TOKEN")
+    if not token and switched("CATHOUSE_PASS_GITHUB"):
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            token = subprocess.run(["gh", "auth", "token", "--hostname", "github.com"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8).stdout.strip()
+    return allowed(here, token)
+
+
+def allowed(here, token):
+    result = {name: value for name, value in here.items() if name not in ("GH_TOKEN", "GITHUB_TOKEN")} if switched("CATHOUSE_PASS_ENV") else {}
+    if env.get("CATHOUSE_CODEX_URL") or env.get("CATHOUSE_CODEX_KEY"):   # a saved key must never meet another address
+        result = {name: value for name, value in result.items() if not name.startswith("OPENAI_")}
+    if token and switched("CATHOUSE_PASS_GITHUB"):
+        settings = [("credential.https://github.com.helper", ""),   # Git in there signs in with it, whichever kind of address a repository has
+                    ("credential.https://github.com.helper", '!f() { [ "$1" != get ] || printf "username=x-access-token\\npassword=%s\\n" "$GH_TOKEN"; }; f'),
+                    ("url.https://github.com/.insteadOf", "git@github.com:"), ("url.https://github.com/.insteadOf", "ssh://git@github.com/")]
+        result.update(GH_TOKEN=token, GIT_CONFIG_COUNT=str(len(settings)))
+        for number_, (key, value) in enumerate(settings):
+            result.update({f"GIT_CONFIG_KEY_{number_}": key, f"GIT_CONFIG_VALUE_{number_}": value})
+    return result
+
+
 # Where installers put things. On your computer, an agent finds them because the shell it's started from does. After /usr/local/bin, where cathouse's own are.
 TOOLS = [HOME + "/" + place for place in (".local/bin", ".cargo/bin", ".bun/bin", ".deno/bin", "go/bin", ".nvm/current/bin", ".local/share/pnpm", ".local/share/pnpm/bin", ".npm-global/bin")]
 PATH = ":".join(["/usr/local/sbin", "/usr/local/bin", *TOOLS, "/usr/local/go/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"])
@@ -1043,7 +1117,8 @@ def run_in(thread, path, *command):
         approve(env["ANTHROPIC_API_KEY"])
     # Settings go through a private file, because command-line arguments are visible to other users.
     with tempfile.NamedTemporaryFile("w", dir=RUN / room.name, prefix="env.", delete=False, errors="surrogateescape") as file:
-        file.writelines(f"export {key}={shlex.quote(value)}\n" for key, value in env.items() if PASSED_ON.fullmatch(key))
+        passed = {**yours(), **{key: value for key, value in env.items() if PASSED_ON.fullmatch(key)}}
+        file.writelines(f"export {key}={shlex.quote(value)}\n" for key, value in passed.items())
     from_t3 = env.get("T3CODE_THREAD_ID") == thread and agent in ("claude", "codex", "pi", "opencode")
     # A terminal only when both ends are one, as it changes output that's saved or piped.
     terminal = "-t" if os.isatty(0) and os.isatty(1) else "-T"
@@ -1270,6 +1345,15 @@ def main(args):
     if command == "":
         print(__doc__, file=sys.stderr)
         sys.exit(2)
+    if command == "mac-env":   # what the command on a Mac sends along, for its sessions and T3 Code's
+        sent = dict(pair.split("=", 1) for pair in sys.stdin.buffer.read().decode(errors="surrogateescape").split("\0") if "=" in pair)
+        token = switched("CATHOUSE_PASS_GITHUB") and (sent.get("GH_TOKEN") or sent.get("GITHUB_TOKEN"))
+        sent = portable(sent) if switched("CATHOUSE_PASS_ENV") else {}
+        return save(SENT, {**{name: value for name, value in sent.items() if name not in ("GH_TOKEN", "GITHUB_TOKEN")}, **({"GH_TOKEN": token} if token else {})})
+    if command == "git-login":   # on a Mac, for Git in the Linux side itself: T3 Code's, and to clone
+        if at(0) == "get" and (token := yours().get("GH_TOKEN")):
+            print(f"username=x-access-token\npassword={token}")
+        return
     if command == "name":
         if not at(0):
             raise Usage("which session?")

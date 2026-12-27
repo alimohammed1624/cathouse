@@ -202,17 +202,25 @@ installer puts everything back on.
 - **Limited capacity.** Each container gets up to 2 CPUs, 2 GB of memory and 10 GB of disk. When the
   house is full, the longest-idle one is stopped to make room. Change this with
   `cathouse frontdesk`.
-- **Push from outside.** Agents commit with your Git name and email, but your GitHub login and signing keys aren't
-  passed into containers. Their commits are unsigned, and fail if the repository's own settings require signing.
+- **They bring your card.** If you're signed in to GitHub with `gh`, agents can push, open pull requests and use `gh` as you.
+  They can do anything else that login allows too, such as deleting repositories.
+- **And your variables.** Whatever your shell has set goes along, such as `NPM_TOKEN` or `DATABASE_URL`. What only makes sense
+  on this computer doesn't: paths, sockets, display settings, and the model keys that cathouse handles itself.
+  Switch off either in `cathouse frontdesk`, or with `CATHOUSE_PASS_GITHUB=off` or `CATHOUSE_PASS_ENV=off` in `~/.config/cathouse/env`.
+- **No signatures.** Agents commit with your Git name and email, but your signing keys stay outside. Their commits are unsigned, and
+  fail if the repository's own settings require signing.
 - **Thin walls.** This keeps agents out of each other's way, but it is **not a security boundary**.
-  Every container can read your model key, the project's Git data and the shared agent history. Use a
-  key you can revoke.
+  Every container can read your model key, GitHub login and variables, the project's Git data and the shared agent history. Use
+  keys you can revoke.
 
 <details>
 <summary><strong>The fine print</strong></summary>
 
 <br>
 
+- An agent gets your variables when it starts. In T3 Code they come from your login shell, read again every ten minutes. On a Mac, they're the
+  ones from the last time you used `cathouse` in a terminal. An address at `localhost` means the container in there, not your computer.
+- `gh` is only in containers made after an upgrade. `cathouse freshenup` brings it to an older session.
 - What a session can see is decided when it's made, and again when you freshen it: the whole Git repository its
   folder is in, or just the folder.
 - Sessions in the same project share its Git branches and settings, as Git worktrees normally do.
@@ -280,10 +288,9 @@ worktree.
   this computer that works without asking: a saved password or token, or an SSH key.
 - T3 Code has no Git menu in a chat without a project. Ask the agent to open a pull request instead. T3 Code pushes the branch with your
   own login and shows the pull request beside the chat.
-- On a Mac, the Linux side has no Git login, so a link only works for public repos and nothing can be pushed from there. Add the repo as a
-  project to do more.
+- On a Mac, private repos and pushing need `gh` on the Mac, signed in.
 - Push from the app's Git menu in other chats. The file viewer, Git actions and browser run outside the containers. On a Mac,
-  push a chat's branch from the Mac instead, as the menu has no access to your GitHub login there.
+  ask the agent to push and open the pull request instead, as the menu has no `gh` there.
 - With Codex installed, T3 Code uses it for every chat's automatic title and branch name. That doesn't work here,
   so each new chat warns that its branch couldn't be renamed. It's harmless.
 - If your router or proxy started after T3 Code, Pi and OpenCode have no models at first. They come back by

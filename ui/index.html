@@ -155,6 +155,7 @@ select{cursor:pointer}
 .save{margin-top:auto;display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 #device{padding:14px;background:var(--paper);border-radius:10px}
 #device code{font-size:18px}
+.passing{display:grid;gap:20px}.passing .help{margin:0}
 .limits{display:grid;grid-template-columns:repeat(5,1fr);gap:15px;margin-bottom:18px}
 #limits .save{margin-top:18px}
 footer{padding:32px 0 45px;text-align:center;font:italic 16px var(--serif)}
@@ -218,7 +219,7 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
 <g fill="var(--card)"><path d="M10 20q11-2 11 7-9 1-11-7M38 20q-11-2-11 7 9 1 11-7M21 30h6l-3 3z"/></g>
 <path d="M17 21v5m14-5v5" stroke="currentColor" stroke-width="2"/>
 <path d="M23 11l1-6 1 6 5 1-5 1-1 6-1-6-5-1z" fill="var(--gold)"/></svg>cathouse</a>
-<nav aria-label="Front desk"><a href="#sessions">Sessions</a><a href="#models">Model access</a><a href="#limits">Limits</a><a href="#health">Health</a><a href="#t3" hidden>T3 Code</a></nav>
+<nav aria-label="Front desk"><a href="#sessions">Sessions</a><a href="#models">Model access</a><a href="#passing">Passed in</a><a href="#limits">Limits</a><a href="#health">Health</a><a href="#t3" hidden>T3 Code</a></nav>
 <label class="theme"><span class="sr">Theme</span><select id="theme"><option value="dark">Dark</option><option value="system">System</option><option value="light">Light</option></select></label>
 </div></header>
 <main class="wrap">
@@ -312,6 +313,14 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
 </div>
 <div class="card pad others" id="others" hidden><h3></h3><p class="help"></p></div>
 <p class="sub">Saving replaces the previous method for that provider. New agent processes use the change.<span class="t3note" hidden> Restart T3 Code here to apply settings to chats.</span></p>
+</section>
+<section class="wide" id="passing" aria-labelledby="passingTitle">
+<div class="flex split"><h2 id="passingTitle">Passed in</h2></div>
+<div class="card pad passing">
+<div class="flex split"><span><strong id="githubLabel">Your GitHub login</strong><br><span class="help">From <code>gh</code>. Agents can push, open pull requests and do anything else it allows.</span></span><button role="switch" class="switch" data-passing="github" aria-labelledby="githubLabel" aria-checked="true"><span></span></button></div>
+<div class="flex split"><span><strong id="variablesLabel">Your environment variables</strong><br><span class="help">Whatever your shell has set, such as API tokens, except what only makes sense on this computer.</span></span><button role="switch" class="switch" data-passing="variables" aria-labelledby="variablesLabel" aria-checked="true"><span></span></button></div>
+<p class="help">Every agent can read what’s passed in. A change applies to agents and terminals that start after it.</p>
+</div>
 </section>
 <section class="wide" id="limits" aria-labelledby="limitTitle">
 <div class="flex split"><h2 id="limitTitle">Limits</h2></div>
@@ -483,6 +492,7 @@ async function reload() {
     limits.dataset.rev=next.limitsRev
   }
   limits.querySelector('button').disabled=false
+  for(const button of document.querySelectorAll('[data-passing]')) button.setAttribute('aria-checked',next.passing[button.dataset.passing])
   if(focused && document.activeElement===document.body) document.getElementById(focused)?.focus({preventScroll:true})
   for(const [id,watch] of Object.entries(watchers)) if(first||next.signing.includes(id)&&!document.getElementById(id).classList.contains('signing')) watch()
   first=false
@@ -739,6 +749,10 @@ for(const form of $$('.provider')) {
     task('Starting sign-in…',async()=>{show(await step('start',{rev:form.dataset.rev})); return ''},form)
   }
   watchers[form.id]=watch
+}
+for(const button of document.querySelectorAll('[data-passing]')) button.onclick=()=>{
+  const on=button.getAttribute('aria-checked')!=='true', github=button.dataset.passing==='github'
+  action({action:'passing',what:button.dataset.passing,on},`New agents ${on?'get':'don’t get'} your ${github?'GitHub login':'variables'}.`)
 }
 const limits=$('#limitForm')
 limits.oninput=()=>limits.dataset.dirty='1'
