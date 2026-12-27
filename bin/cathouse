@@ -530,8 +530,8 @@ def link_in(text):
             continue
         if match["host"] != "gitlab.com":
             parts, rest = parts[:2], "/".join(parts[2:])
-        branch = re.match(r"(?:tree|src/branch)/(.+)", rest)
-        return f"https://{match['host']}/{'/'.join(parts).removesuffix('.git')}.git", branch and branch[1]
+        branch = re.match({"bitbucket.org": r"src/(.+)", "codeberg.org": r"src/(?:branch|tag|commit)/(.+)"}.get(match["host"], r"tree/(.+)"), rest)
+        return f"https://{match['host']}/{'/'.join(parts).removesuffix('.git')}.git", branch and branch[1].rstrip("/")
     return None
 
 
@@ -544,138 +544,187 @@ def clone_at(folder_):
     if os.path.dirname(folder_) != SCRATCH:
         return None
     try:
-        return json.loads((CLONES / (os.path.basename(folder_) + ".json")).read_text())
+        return json.loads(record(folder_).read_text())
     except (OSError, ValueError):
         return None
 
 
+def record(folder_, end=".json"):
+    return CLONES / (os.path.basename(folder_) + end)
+
+
 def note_clone(folder_, **about):
     CLONES.mkdir(exist_ok=True)
-    path = CLONES / (os.path.basename(folder_) + ".json")
-    new = path.with_suffix(".new")
+    new = record(folder_, ".new")
     new.write_text(json.dumps(about))
-    new.replace(path)
+    new.replace(record(folder_))
+
+
+def run_git(cwd, *args, timeout=120):
+    """For a folder an agent has worked in. Its settings mustn't start programs here."""
+    try:
+        return subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                              timeout=timeout, env={**env, "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": env.get("GIT_SSH_COMMAND") or "ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15"})
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 1, "", "fatal: it took too long")
 
 
 def fetch(thread, cwd):
     """If a chat without a project begins with a link to a repository, that goes into the chat's folder before its agent starts."""
     if os.path.dirname(cwd) != SCRATCH:
         return
-    known = clone_at(cwd)
-    if known and known.get("ready"):
-        if os.path.isdir(cwd) and os.listdir(cwd):
-            return
-    elif known:   # stopped halfway, so no agent has been in there
-        empty(cwd)
-    os.makedirs(cwd, exist_ok=True)
-    if os.listdir(cwd):
-        return
-    row = os.path.exists(DB) and ask_t3("""select json_extract(m.payload_json, '$.text') from orchestration_v2_projection_messages m
-        join orchestration_v2_projection_threads t on t.thread_id = m.thread_id
-        where m.thread_id = ? and m.role = 'user' and json_extract(t.payload_json, '$.worktreePath') = ? order by m.created_at, m.message_id limit 1""", thread, cwd)
-    link = row and link_in(row[0][0] or "")
-    if not link:
-        return
-    url, branch = link
-    note_clone(cwd, thread=thread, url=url)
-    more = {"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": env.get("GIT_SSH_COMMAND") or "ssh -o BatchMode=yes"}
-    done = subprocess.run(["git", "clone", "-q", "--", url, cwd], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace", env={**env, **more})
+    with locked("clone-" + os.path.basename(cwd)):   # forks share a folder, and housekeeping may be emptying it
+        about, part = clone_at(cwd) or {}, record(cwd, ".part")
+        os.makedirs(cwd, exist_ok=True)
+        if not about.get("moving"):
+            if os.listdir(cwd):
+                return
+            row = os.path.exists(DB) and ask_t3("""select json_extract(m.payload_json, '$.text') from orchestration_v2_projection_messages m
+                join orchestration_v2_projection_threads t on t.thread_id = m.thread_id
+                where m.thread_id = ? and m.role = 'user' and json_extract(t.payload_json, '$.worktreePath') = ? order by m.created_at, m.message_id limit 1""", about.get("thread", thread), cwd)
+            link = row and link_in(row[0][0] or "")
+            if not link:
+                return
+            about = dict(thread=about.get("thread", thread), url=link[0])
+            note_clone(cwd, **about)
+            about["had"] = download(part, *link)
+            about.update(moving=True, id=os.stat(cwd).st_ino)
+            note_clone(cwd, **about)
+        # Whatever interrupts this, nothing of anybody's is overwritten, and the next start finishes it.
+        if part.is_dir():
+            for name in sorted(os.listdir(part), key=".git".__eq__):
+                if not os.path.lexists(f"{cwd}/{name}"):
+                    os.rename(part / name, f"{cwd}/{name}")
+            shutil.rmtree(part, ignore_errors=True)
+        note_clone(cwd, **{key: about[key] for key in ("thread", "url", "had", "id")}, ready=True)
+
+
+def download(part, url, branch):
+    """Clones into a folder that only cathouse uses. Returns the commits that come from nowhere but a tag, which aren't the agent's."""
+    shutil.rmtree(part, ignore_errors=True)
+    done = run_git(CLONES, "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60", "clone", "-q", "--", url, str(part), timeout=1800)
+    if not done.returncode and branch:   # it may have slashes, and be followed by a path
+        parts = branch.split("/")
+        for name in ("/".join(parts[:end]) for end in range(len(parts), 0, -1)):
+            if not run_git(part, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{name}").returncode:
+                done = run_git(part, "checkout", "-q", "-B", name, "--track", f"origin/{name}")
+                break
+            if not run_git(part, "rev-parse", "-q", "--verify", "--end-of-options", name + "^{commit}").returncode:   # a tag or a commit
+                done = run_git(part, "checkout", "-q", "--detach", name + "^{commit}")
+                break
+        else:
+            done = subprocess.CompletedProcess([], 1, "", f"fatal: it has no branch for {branch}")
     if done.returncode:
-        empty(cwd)
+        shutil.rmtree(part, ignore_errors=True)
         reason = next((line.split(": ", 1)[1] for line in reversed(done.stderr.splitlines()) if line.startswith(("fatal: ", "ERROR: "))), "Git didn't say why")
         if re.search(r"could not read (Username|Password)|not found|Permission denied|Authentication failed|Could not read from remote", done.stderr):
             reason = "it doesn't exist, or this computer's Git login can't open it"
         raise Failure(f"couldn't get {short(url)}: {reason.rstrip('.')}. Send a message to try again.")
-    if branch:   # it may have slashes, and be followed by a path
-        parts = branch.split("/")
-        for end in range(len(parts), 0, -1):
-            name = "/".join(parts[:end])
-            if git(cwd, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{name}"):
-                git(cwd, "checkout", "-q", name, "--")
-                break
-    note_clone(cwd, thread=thread, url=url, ready=True)
+    return run_git(part, "rev-list", "--no-walk", "--all", "--not", "--remotes").stdout.split()
 
 
-def empty(folder_):
-    """Leaves only what this computer's user isn't allowed to delete."""
-    with contextlib.suppress(FileNotFoundError):
-        for entry in os.scandir(folder_):
-            if entry.is_dir(follow_symlinks=False):
-                shutil.rmtree(entry.path, ignore_errors=True)
-            else:
-                with contextlib.suppress(OSError):
-                    os.unlink(entry.path)
+@contextlib.contextmanager
+def opened(folder_, about):
+    """The very folder that was cloned into, or None if something else has taken its place."""
+    handle = None
+    with contextlib.suppress(OSError):
+        handle = os.open(folder_, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield handle if handle is not None and os.fstat(handle).st_ino == about.get("id") else None
+    finally:
+        if handle is not None:
+            os.close(handle)
 
 
-def unsaved(folder_):
-    """Why deleting a clone would lose work, or None. If Git can't tell, that's a reason too."""
-    if not os.path.isdir(folder_) or not os.listdir(folder_):
+def empty(handle):
+    """Leaves only what this computer's user isn't allowed to delete. Never follows a link."""
+    for name in os.listdir(handle):
+        try:
+            os.unlink(name, dir_fd=handle)
+        except OSError:
+            shutil.rmtree(name, ignore_errors=True, dir_fd=handle)
+    return not os.listdir(handle)
+
+
+def unsaved(folder_, had):
+    """Why deleting a clone would lose work, or None. If Git can't tell for certain, that's a reason too."""
+    if not os.listdir(folder_):
         return None
-    for reason, *args in (("uncommitted changes", "status", "--porcelain"), ("a stash", "stash", "list"),
-                          ("unpushed commits", "rev-list", "-n1", "HEAD", "--branches", "--not", "--remotes")):
-        # Its settings are the agent's, and mustn't start programs here.
-        done = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", f"--git-dir={folder_}/.git", f"--work-tree={folder_}", *args],
-                              cwd=folder_, stdin=subprocess.DEVNULL, capture_output=True)
-        if done.returncode:
-            return "work that Git can't check"
+    base = f"--git-dir={folder_}/.git", f"--work-tree={folder_}"
+    for reason, *args in (("uncommitted changes", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"), ("a stash", "stash", "list"),
+                          ("unpushed commits", "rev-list", "-n1", "HEAD", "--all", "--not", "--remotes", *had)):
+        done = run_git(folder_, *base, *args)
         if done.stdout.strip():
             return reason
+        if done.returncode or done.stderr.strip():   # it only warns about folders it can't read
+            return "work that Git can't check"
     return None
 
 
 def finished(thread, folder_):
-    """How a chat that got a clone ended: "chosen" if you settled or deleted it, "automatic" if T3 Code or an agent did, or None if it's still open."""
-    if not (known := chat(thread)):
-        return None
-    if not known["deleted"] and known["about"].get("settledOverride") != "settled":
-        return None
-    # Agents' subtasks and forks work in the same folder.
-    if ask_t3("""select 1 from orchestration_v2_projection_threads where thread_id != ? and deleted_at is null
-            and json_extract(payload_json, '$.worktreePath') = ? and json_extract(payload_json, '$.settledOverride') is not 'settled' limit 1""", thread, folder_):
-        return None
-    row = ask_t3("""select command_id, strftime('%s','now') - strftime('%s', accepted_at) from orchestration_command_receipts
-        where aggregate_kind = 'thread' and aggregate_id = ? and status = 'accepted' and command_type in ('thread.settle', 'thread.auto-settle', 'thread.delete') order by result_sequence desc limit 1""", thread)
-    if row and (row[0][1] or 0) < GRACE:   # it can be undone
-        return None
-    # The apps give their commands a plain ID. Everything else says where it's from.
-    return "chosen" if row and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", row[0][0]) else "automatic"
+    """How the chats in a cloned folder ended: "chosen" if you settled or deleted them, "automatic" if T3 Code or an agent did, or None if one is still open.
+    Forks work in the same folder, and so do an agent's helpers, which T3 Code settles by itself."""
+    ends = []
+    for other, about, deleted in ask_t3("""select thread_id, payload_json, deleted_at is not null from orchestration_v2_projection_threads
+            where thread_id = ? or json_extract(payload_json, '$.worktreePath') = ?""", thread, folder_):
+        about = json.loads(about)
+        kin = about.get("lineage") or {}
+        helper = other != thread and (kin.get("relationshipToParent") == "subagent" or kin.get("sideChat") or kin.get("workflowStep"))
+        if not deleted and (chat(other) or {"busy": True})["busy"] or not (deleted or helper or about.get("settledOverride") == "settled"):
+            return None
+        row = ask_t3("""select command_id, strftime('%s','now') - strftime('%s', accepted_at) from orchestration_command_receipts
+            where aggregate_kind = 'thread' and aggregate_id = ? and status = 'accepted' and command_type in ('thread.settle', 'thread.auto-settle', 'thread.delete')
+            order by result_sequence desc limit 1""", other)
+        if row and (row[0][1] or 0) < GRACE:   # it can be undone
+            return None
+        if not helper:   # the apps give their commands a plain ID, and everything else says where it's from
+            ends.append(bool(row and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", row[0][0])))
+    return None if not ends else "chosen" if all(ends) else "automatic"
 
 
 def discard(folder_, about):
     """Deletes a finished chat's clone and container, unless that would lose work nobody chose to lose."""
-    deleted = (chat(about["thread"]) or {}).get("deleted")
-    if about.get("gone") and not deleted:
+    thread = about["thread"]
+    room, deleted = look(name_of(thread)), not ask_t3("""select 1 from orchestration_v2_projection_threads where deleted_at is null
+        and (thread_id = ? or json_extract(payload_json, '$.worktreePath') = ?) limit 1""", thread, folder_)
+    if not deleted and (about.get("gone") or room and room.running and activity(room)[0] is None):
         return
-    ended = finished(about["thread"], folder_)
-    if not ended:
+    if not (ended := finished(thread, folder_)):
         if about.pop("kept", None):
             note_clone(folder_, **about)
         return
-    room = look(name_of(about["thread"]))
-    if room and room.running and activity(room)[0] is None:   # something is still working in it
-        return
-    if ended == "automatic" and (why := unsaved(folder_)):
+
+    def keep(why):
         if about.get("kept") != why:
             note_clone(folder_, **{**about, "kept": why})
             print(f"{short(about['url'])}: kept, because it has {why}")
-        return
-    empty(folder_)
-    if os.path.isdir(folder_) and os.listdir(folder_) and room:   # Docker or sudo in there made files that belong to root
-        if not room.running:
-            incus("start", room.name)
-        inside(room.name, 'find "$1" -mindepth 1 -delete', folder_)
-    if os.path.isdir(folder_) and os.listdir(folder_):
-        raise Failure("couldn't delete everything in it. Some files belong to another user.")
+        if deleted and room:
+            forget(room)
+
+    with opened(folder_, about) as handle:
+        ours = handle is not None
+        if handle is not None and not about.get("gone"):   # once that's done, anything in there is somebody's
+            if ended == "automatic" and (why := unsaved(folder_, about.get("had", []))):
+                return keep(why)
+            if finished(thread, folder_) != ended:   # checking can take a while
+                return
+            if not empty(handle) and room:   # Docker or sudo in there made files that belong to root
+                if not room.running:
+                    incus("start", room.name)
+                inside(room.name, 'find "$1" -xdev -mindepth 1 -delete', folder_)
+            if os.listdir(handle):
+                return keep("files that belong to another user")
+    shutil.rmtree(record(folder_, ".part"), ignore_errors=True)
     if room:
         forget(room)
     if deleted:
-        with contextlib.suppress(FileNotFoundError):
+        with contextlib.suppress(OSError):   # only if it's empty
             os.rmdir(folder_)
-        (CLONES / (os.path.basename(folder_) + ".json")).unlink(missing_ok=True)
+        record(folder_).unlink(missing_ok=True)
     else:   # T3 Code can't continue a chat without its folder, so an empty one stays. A new message brings the clone back.
-        note_clone(folder_, thread=about["thread"], url=about["url"], gone=True)
+        note_clone(folder_, thread=thread, url=about["url"], gone=True)
     if not about.get("gone"):
-        print(f"{short(about['url'])}: removed")
+        print(f"{short(about['url'])}: " + ("removed" if ours else "its container is removed, but its folder isn't the one that was cloned into, so that stays"))
 
 
 def commands(name):
@@ -968,6 +1017,16 @@ def forget(room):
 def clean():
     chat("")   # fails if the database can't be read, before anything is changed
     problems = 0
+    for path in CLONES.glob("*.json"):
+        folder_ = f"{SCRATCH}/{path.stem}"
+        try:
+            if about := clone_at(folder_):
+                with hold(name_of(about["thread"]), wait=False) as free, locked("clone-" + path.stem, wait=False) as alone_:
+                    if free and alone_ and (about := clone_at(folder_)):
+                        discard(folder_, about)
+        except (Failure, OSError) as error:
+            print(f"{tidy(folder_)}: {error}", file=sys.stderr)
+            problems += 1
     for room in rooms():
         try:
             if not room.running and (room.thread.startswith("folder:") or not os.path.exists(DB)):
@@ -977,6 +1036,9 @@ def clean():
                 if not room:
                     continue
                 quiet, known = activity(room)
+                clone = clone_at(room.about.get("cwd", ""))
+                if known and known["deleted"] and clone and clone["thread"] == room.thread and not clone.get("gone"):
+                    continue   # goes with its clone, in a moment
                 if known and (known["deleted"] or known["archived"] is not None and known["archived"] >= GRACE):
                     forget(room)
                     print(f"{room.name}: removed")
@@ -990,16 +1052,6 @@ def clean():
                         sync_mounts(room, cwd, scope, room.about.get("profile") or "plan")
         except (Failure, OSError) as error:
             print(f"{room.name if room else 'a session'}: {error}", file=sys.stderr)
-            problems += 1
-    for path in CLONES.glob("*.json"):
-        folder_ = f"{SCRATCH}/{path.stem}"
-        try:
-            if about := clone_at(folder_):
-                with hold(name_of(about["thread"]), wait=False) as free:
-                    if free:
-                        discard(folder_, about)
-        except (Failure, OSError) as error:
-            print(f"{tidy(folder_)}: {error}", file=sys.stderr)
             problems += 1
     for old in rooms("cathouse-old-[0-9a-f]{12}"):   # left by a freshenup that worked, but couldn't tidy up
         if old.about.get("replaced") == "true":
@@ -1088,6 +1140,10 @@ def lineup():
         servers = [f"localhost:{note.read_text().strip()}" for note in sorted((RUN / "ports").glob(room.name + "-*.at"))] if room.running else []
         table.append((room.name, room.status + (", kept on" if room.about.get("keep") == "true" else ""),
                       f"{room.memory // 2**20}MiB" if room.memory else "-", " ".join(servers) or "-", tidy(cwd)))
+    for path in CLONES.glob("*.json"):   # what's left of deleted chats
+        about = clone_at(f"{SCRATCH}/{path.stem}")
+        if about and about.get("kept") and not look(name_of(about["thread"])):
+            table.append(("-", "no container", "-", "-", f"{tidy(f'{SCRATCH}/{path.stem}')} (kept for {about['kept']})"))
     columns(table)
 
 

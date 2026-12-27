@@ -479,7 +479,12 @@ check "and once the chat is deleted nothing is left" "[$(ls -d "$at" 2>/dev/null
 linked "$far/far.git
 RUN: git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m mine; sudo mkdir -p owned/by; sudo touch owned/by/root; echo owned >>.git/info/exclude; echo ok" "commit-$X"
 settle "$T4" "server:auto-settle:$T4:y"; check "an unpushed commit is kept too" "$("$C" clean)" "unpushed commits"
+git -C "$at" tag mine; git -C "$at" reset -q --hard origin/main; "$C" clean; check "even when only a tag has it" "$("$C" lineup | grep -c "kept for unpushed")" "1"
+git -C "$at" tag -d mine >/dev/null; git -C "$at" config status.showUntrackedFiles no; touch "$at/new"; "$C" clean; check "and files that Git was told not to mention" "$("$C" lineup)" "kept for uncommitted"
 settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check "files that belong to root don't get in the way" "$(ls -d "$at") [$(ls -A "$at")]" "$at []"
+echo note >"$at/note"; say "$T4" "RUN: true" >/dev/null; check "what's put in an emptied folder stays" "$(cat "$at/note")" "note"
+"$C" rm "$T4"; linked "$far/far.git hello" "link2-$X"; mkdir "$W/mine"; echo mine >"$W/mine/file"; mv "$at" "$W/moved"; ln -s "$W/mine" "$at"
+settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check "a link in place of a clone isn't followed" "$(cat "$W/mine/file") $(ls "$W/moved/.git/HEAD")" "mine $W/moved/.git/HEAD"; rm "$at"; "$C" rm "$T4" >/dev/null 2>&1
 linked "$far/nothing.git hello" "missing-$X"; check "a repository that isn't there is explained" "$(jq -r .error "$W/linked")" "cathouse: couldn't get 127.0.0.1/8479/nothing: it doesn't exist"
 "$C" rm "$T4" >/dev/null 2>&1; linked "RUN: ls -A; echo empty" "plain-$X"; check "a chat without a link stays empty" "$(jq -r .reply "$W/linked")" "RESULT: empty"
 settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check "and its folder is never deleted" "$(ls -d "$at")" "$at"
