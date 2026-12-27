@@ -16,6 +16,7 @@
 | `cathouse checkout` | `rm` | Remove it, but keep your files and the agent's memory |
 | `cathouse housekeeping` | `clean` | Clean up. Runs by itself every minute. |
 | `cathouse frontdesk` | `ui` | Do all of this from a web page |
+| `cathouse touchup` | `update` | Get the newest version. Runs by itself, too. |
 | `cathouse mood` | `services` | See if the house is ready for company |
 | `cathouse turnon` | `services start` | Start everything in the background |
 | `cathouse turnoff` | `services stop` | Stop it all |
@@ -68,7 +69,7 @@ curl -fsSL https://raw.githubusercontent.com/alimohammed1624/cathouse/main/insta
 The installer lists what it will change and asks first. Then it asks how your agents reach their
 models: a Claude or ChatGPT plan, an API key, or your own router or proxy, such as
 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI). One at `localhost` works too, with or without a key. It takes a few
-minutes. Run it again to upgrade.
+minutes. After that, cathouse [updates itself](#staying-fresh).
 
 Pi and OpenCode use the same API key or proxy. They can't use a Claude or ChatGPT plan you signed in to for
 Claude Code or Codex, because the providers don't allow that.
@@ -86,7 +87,7 @@ Claude Code or Codex, because the providers don't allow that.
 - Uses up to 15 GB of disk for sessions, inside Docker.
 - Uses ports 3780, 3781 and 3800–3849, on your Mac only. Dev servers in sessions appear on the last
   group.
-- Adds the `cathouse` command to `~/.local/bin`.
+- Adds the `cathouse` command to `~/.local/bin`, and a background item to `~/Library/LaunchAgents` that looks for new versions.
 
 **On Ubuntu or Arch**
 
@@ -98,6 +99,7 @@ Claude Code or Codex, because the providers don't allow that.
 - Adds a firewall rule if you use Docker or ufw, so containers can get online.
 - If you have T3 Code, runs a second server on port 3780, next to your normal one.
 - Runs a small settings page on port 3781, reachable only from this computer.
+- Asks GitHub for new versions every two hours, and installs them.
 - Keeps agent history and settings in `~/.t3-cathouse`.
 - Keeps itself in `~/.local/share/cathouse`. If your Codex or Node can't run in the containers, it gets its own
   copies there, up to 700 MB.
@@ -196,6 +198,18 @@ cathouse everynight      # do
 `byappointment` doesn't stop what's running and `everynight` doesn't start it: they only decide what happens at the next
 start. Turning everything off ends what agents are doing in T3 Code, but sessions in a terminal carry on. Running the
 installer puts everything back on.
+
+## Staying fresh
+
+cathouse looks for a new [release](https://github.com/alimohammed1624/cathouse/releases) every two hours and installs it when no chat is
+working. If the new version doesn't work, the old one comes back, and `cathouse mood` says so. Services you turned off stay off, and
+it never uses `sudo`: a version that needs more than that waits for you to run `cathouse touchup`.
+
+To update right now, run `cathouse touchup`. To decide for yourself, switch it off in `cathouse frontdesk`, or set
+`CATHOUSE_AUTO_UPDATE=off` in `~/.config/cathouse/env`. A version you picked with `CATHOUSE_REF` is never replaced by itself. Terminal
+sessions carry on through an update.
+
+Updating by itself means trusting whoever publishes the releases with your computer, as much as running the installer does.
 
 ## House rules
 
@@ -322,6 +336,7 @@ agent there. Apps connect through small wrappers that send each session's work i
 | `shell/git` | Git inside containers. Stops one session from unregistering another's worktree. |
 | `shell/codex` | Codex inside containers. Gives it your gateway, however it's started. |
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
+| `bin/cathouse-update` | Installs new releases, and goes back if one doesn't work. |
 | `bin/cathouse-ui`, `ui/` | The front desk page. |
 | `bin/cathouse-ports` | Makes dev servers inside containers reachable from your browser, and show up in T3 Code under the right chat. |
 | `install.sh` | Prepares the system, then runs `setup.sh`. |

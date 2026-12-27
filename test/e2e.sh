@@ -513,13 +513,65 @@ new "vars$X" 'RUN: echo "[$E2E_TOKEN]"' >"$W/vars"; T4=$(jq -r .threadId "$W/var
 cp "$W/rc" "$rc"; rm -f "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cathouse/shell-env"; "$C" rm "$T4"; T4=
 
 # The services, all at once.
-units="cathouse cathouse-ui cathouse-ports cathouse-clean.timer"; now() { systemctl --user "$1" $units | sort -u | paste -sd' '; }
+units="cathouse cathouse-ui cathouse-ports cathouse-clean.timer"; [ -e /etc/cathouse-mac ] || units="$units cathouse-update.timer"; count=$(wc -w <<<"$units"); now() { systemctl --user "$1" $units | sort -u | paste -sd' '; }
 "$C" services stop >/dev/null 2>&1; check "stops the services" "$(now is-active) $(now is-enabled)" "inactive enabled"
 "$C" byappointment >/dev/null 2>&1; "$C" turnon >/dev/null 2>&1; check "starts them, even when they're disabled" "$(now is-active) $(now is-enabled)" "active disabled"
 "$C" services enable >/dev/null 2>&1; check "enables them again" "$(now is-active) $(now is-enabled)" "active enabled"
-check "and says how they're doing" "$("$C" services | grep -c "running  yes$")" "4"
-check "the other names do the same" "$("$C" turnoff 2>/dev/null | grep -c "stopped  yes$") $("$C" turnon | grep -c "running  yes$") $("$C" everynight | cmp - <("$C" mood) && echo same)" "4 4 same"
+check "and says how they're doing" "$("$C" services | grep -c "running  yes$")" "$count"
+check "the other names do the same" "$("$C" turnoff 2>/dev/null | grep -c "stopped  yes$") $("$C" turnon | grep -c "running  yes$") $("$C" everynight | cmp - <("$C" mood) && echo same)" "$count $count same"
 check "explains a wrong word" "$("$C" services restrat 2>&1; echo "exit=$?")" "exit=2"
+
+# Updates, from a server that has made-up releases: this very version under new names, and one that's broken.
+if [ ! -e /etc/cathouse-mac ]; then
+A=${C%/bin/*}; source=$(cd "$(dirname "$0")/.." && pwd); mkdir "$W/rel"; cp "$A/version" "$A/channel" "$W/"; echo releases >"$A/channel"
+release() { rm -rf "$W/make"; mkdir "$W/make"; cp -r "$source" "$W/make/cathouse"; rm -rf "$W/make/cathouse/.git"; (cd "$W/make/cathouse" && eval "${2:-:}"); tar -czf "$W/rel/$1.tar.gz" -C "$W/make" cathouse; echo "$1" >"$W/rel/latest"; }
+cat >"$W/rel.py" <<'PY'
+import http.server, os, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        body = b""
+        if self.path == "/releases/latest":
+            self.send_response(302); self.send_header("Location", "/releases/tag/" + open(sys.argv[1] + "/latest").read().strip())
+        else:
+            file = sys.argv[1] + "/" + os.path.basename(self.path)
+            if self.path.startswith("/archive/"): body = open(file, "rb").read()
+            self.send_response(200)
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+http.server.ThreadingHTTPServer(("127.0.0.1", 8478), H).serve_forever()
+PY
+python3 "$W/rel.py" "$W/rel" & rel=$!; export CATHOUSE_RELEASES=http://127.0.0.1:8478; touchup() { "$A/bin/cathouse-update" "$@" 2>&1 | tail -1; }
+echo "v$(cat "$A/version")" >"$W/rel/latest"; check "knows when it's up to date" "$(sleep 1; "$C" touchup 2>&1)" "is the newest version"
+release v9.9.1 'echo "# marked" >>bin/cathouse-ports'; new "busy$X" 'RUN: sleep 25; echo woke' >"$W/busy" & sleep 9
+touchup --auto; check "an update waits while a chat is working" "$("$C" version)" "$(cat "$W/version")"; wait $!; check "and doesn't interrupt it" "$(cat "$W/busy")" "woke"; "$C" rm "$(jq -r .threadId "$W/busy")"
+envf=$HOME/.config/cathouse/env; cp "$envf" "$W/envf"; sed -i '/^CATHOUSE_AUTO_UPDATE=/d' "$envf"; echo CATHOUSE_AUTO_UPDATE=off >>"$envf"
+touchup --auto; check "or when that's turned off" "$("$C" version)" "$(cat "$W/version")"; cp "$W/envf" "$envf"
+"$C" byappointment >/dev/null; check "then it installs the new version" "$(touchup --auto) $("$C" version) $(tail -1 "$A/bin/cathouse-ports")" "updated to 9.9.1. 9.9.1 # marked"
+check "everything runs, and what was disabled still is" "$(now is-active) $(now is-enabled)" "active disabled"; "$C" everynight >/dev/null
+release v9.9.2 'echo "import nothing_like_it" >bin/cathouse-ports; echo "# broken" >>shell/git'
+check "goes back when a version doesn't work" "$(touchup --auto) $("$C" version) $(tail -1 "$A/bin/cathouse-ports") $(grep -c broken "$A/shell/git")" "9.9.1 is back. To see more, run the installer yourself. 9.9.1 # marked 0"
+check "with everything running again" "$(now is-active) $(now is-enabled)" "active enabled"; check "and says so" "$("$C" mood)" "The update to v9.9.2 didn't work, because not everything started again"
+touchup --auto; check "it doesn't try that one again right away" "$(jq -r .tag "$A/update.json") $("$C" version)" "v9.9.2 9.9.1"
+systemctl --user stop cathouse-ui; release v9.9.3; check "but takes the next one" "$(touchup --auto) $("$C" mood | grep -c "didn't work")" "updated to 9.9.3. 0"
+check "without starting what was stopped" "$(systemctl --user is-active cathouse-ui cathouse | paste -sd' ')" "inactive active"; systemctl --user start cathouse-ui
+release v9.9.4 'echo "syntax error" >>bin/cathouse-update'; check "goes back from a broken updater" "$(touchup --auto) $(tail -1 "$A/bin/cathouse-update" | grep -c syntax)" "because cathouse-update doesn't work in it. 9.9.3 is back. To see more, run the installer yourself. 0"
+until_version() { for _ in {1..120}; do [ "$(cat "$A/version")" = "$1" ] && return; sleep .5; done; }
+release v9.9.5 'sed -i "s/^on cathouse-ui.service/sleep 300; &/" setup.sh'; (exec setsid "$A/bin/cathouse-update" --auto) >/dev/null 2>&1 & until_version 9.9.5; sleep 1
+pkill -KILL -f "[c]athouse-update --auto"; pkill -KILL -f "/[n]ew/cathouse/"; pkill -KILL -f "^sleep 300"; echo junk >"$A/bin/cathouse-ui"
+systemctl --user start cathouse-update; check "picks up after being cut off" "$("$C" version) $(now is-active) $(ls -d "$A/previous" 2>/dev/null) $(head -c 2 "$A/bin/cathouse-ui")" "9.9.3 active  #!"
+mkdir "$A/previous"; echo '{"step": "going back"}' >"$A/update.json"; (cd "$source" && CATHOUSE_YES=1 bash setup.sh) >/dev/null 2>&1; check "installing by hand settles an update that got stuck" "[$(ls "$A" | grep -E "previous|update.json")]" "[]"
+echo 9.9.5 >"$A/version"; release v9.9.6 'sed -i "s/^on cathouse-ui.service/sleep 12; &/" setup.sh'; touchup --auto >"$W/up" & up=$!; until_version 9.9.6
+new "during$X" 'RUN: sleep 45; echo woke' >"$W/during"; check "a chat that starts during an update isn't interrupted" "$(cat "$W/during")" "woke"; wait $up
+check "and then it's finished" "$(cat "$W/up") $(now is-active)" "updated to 9.9.6. active"; "$C" rm "$(jq -r .threadId "$W/during")"
+release v9.9.61 'sed -i "s/^    if command == \"working\":/&\n        sys.exit(1)/" bin/cathouse'; check "goes back when it can't see what's working" "$(touchup --auto)" "because cathouse doesn't work in it. 9.9.6 is back"
+if [ -x "$A/bin/pi-real" ]; then release v9.9.62 'sed -i "s/^PI=.*/PI=/" setup.sh'
+check "goes back when it loses an agent" "$(touchup --auto) $(jq .providerInstances.pi.enabled "$B/userdata/settings.json") $(ls "$A/bin" | grep -c pi-real)" "because it didn't find pi any more. 9.9.6 is back. To see more, run the installer yourself. true 1"; fi
+release v9.9.63 'sed -i "s/^on cathouse-ui.service/sleep 8; &/" setup.sh'; touchup --auto >"$W/up" & up=$!; until_version 9.9.63; "$C" turnoff >/dev/null 2>&1; wait $up
+check "what's turned off during an update stays off" "$(cat "$W/up") $(now is-active)" "updated to 9.9.63. inactive"; "$C" turnon >/dev/null; echo 9.9.6 >"$A/version"
+release v9.9.7 'sed -i "s/^  get_source$/  later no/" install.sh'; touchup --auto >/dev/null; check "asks for you when it needs permission" "$("$C" mood | tail -1) $("$C" version)" "v9.9.7 needs your permission for something on this computer. To install it, run:  cathouse touchup 9.9.6"
+release v9.9.8; echo own >"$A/channel"; touchup --auto; check "a version of your own is never replaced" "$("$C" version)" "9.9.6"
+kill $rel; unset CATHOUSE_RELEASES; cp "$W/version" "$W/channel" "$A/"; rm -f "$A/update.json"; cp "$source/bin/cathouse-ports" "$A/bin/"; systemctl --user restart cathouse-ports
+fi
 
 # Closing a chat, or losing its wrapper, must also stop what it runs in the container.
 n=$("$C" name "$p"); mkfifo "$W/in"

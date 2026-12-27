@@ -5,6 +5,7 @@ state=$(docker inspect -f '{{.State.Running}}' cathouse 2>/dev/null) || {
   docker info >/dev/null 2>&1 && echo "cathouse: not set up yet. Run the installer." >&2 || echo "cathouse: Docker isn't running. Start it and try again." >&2
   exit 1
 }
+case " $* " in *" touchup --auto "*) [ "$state" = true ] || exit 0 ;; esac   # somebody stopped it
 [ "$state" = true ] || docker start cathouse >/dev/null || exit 1
 user=$(id -un); run=/run/user/$(id -u); job=/dev/shm/cathouse-$$   # always there, even while the Linux side starts
 case $PWD/ in "$HOME"/*) dir=$PWD ;; *) dir=/ ;; esac   # only the home folder is shared, so elsewhere a relative path can't be found
@@ -18,13 +19,15 @@ esac
 inside() { # docker-options... -- arguments; waits if the Linux side is still starting
   set -- "$@"; o=; while [ "$1" != -- ]; do o="$o $1"; shift; done; shift
   docker exec $o -u "$user" -w "$dir" -e TERM="${TERM:-xterm-256color}" -e COLORTERM -e LANG=C.UTF-8 \
-    -e CATHOUSE_PASS_GITHUB -e CATHOUSE_PASS_ENV -e CATHOUSE_MAC_ENV -e XDG_RUNTIME_DIR="$run" -e HOME="/home/$user" -e USER="$user" cathouse sh -c '
+    -e CATHOUSE_PASS_GITHUB -e CATHOUSE_PASS_ENV -e CATHOUSE_MAC_ENV -e CATHOUSE_RELEASES -e XDG_RUNTIME_DIR="$run" -e HOME="/home/$user" -e USER="$user" cathouse sh -c '
       systemctl is-system-running --wait >/dev/null 2>&1
       n=0; until [ -w "$XDG_RUNTIME_DIR" ] && incus query /1.0 </dev/null >/dev/null 2>&1; do
         n=$((n + 1)); [ $n -lt 60 ] || { echo "cathouse: the Linux side did not start. See: docker logs cathouse" >&2; exit 1; }; sleep 0.5
       done
       job=$1; shift; echo $$ >"$job"
       [ ! -e "$job.end" ] || { rm -f "$job" "$job.end"; exit 130; }   # stopped before it began
+      # Updates go around the command itself, which may be what is broken. The version before has the say until a new one works.
+      [ "$1" != touchup ] || { shift; cd "$HOME/.local/share/cathouse"; [ ! -x previous/bin/cathouse-update ] || cd previous; exec bin/cathouse-update "$@"; }
       exec "$HOME/.local/bin/cathouse" "$@"' sh "$job" "$@"
 }
 
@@ -34,6 +37,20 @@ send() {
   export GH_TOKEN; perl -e 'print map { "$_=$ENV{$_}\0" } keys %ENV' | inside -i -- mac-env "$@"; rm=$?; docker exec cathouse rm -f "$job" >/dev/null 2>&1; return $rm
 }
 case ${1:-} in mac-env) send; exit ;; run|entertain|shell|visit|exec) (send $$) && export CATHOUSE_MAC_ENV=$$ ;; esac
+
+# The installer has to run on the Mac itself. The Linux side decides, keeps a copy, and goes back if it doesn't work. So does this file.
+case ${1:-} in update|touchup)
+  shift; case " $* " in *" --auto "*) auto=1 ;; *) auto= ;; esac; me=$HOME/.local/bin/cathouse
+  tag=$(inside -- touchup check "$@") && [ -n "$tag" ] || exit
+  tmp=$(mktemp -d) || exit 1; trap 'rm -rf "$tmp"' EXIT
+  curl -fsSL "${CATHOUSE_RELEASES:-https://github.com/alimohammed1624/cathouse}/archive/refs/tags/$tag.tar.gz" -o "$tmp/get" && tar -xzf "$tmp/get" -C "$tmp" --strip-components=1 &&
+    [ -f "$tmp/install.sh" ] || { echo "cathouse: couldn't download $tag. Nothing was changed. Check your connection and try again." >&2; exit 1; }
+  [ "$(inside -- touchup begin "$tag" "$@")" = go ] || exit 0   # something started working meanwhile
+  cp "$me" "$me.previous"
+  CATHOUSE_REF=$tag CATHOUSE_UPDATING=1 CATHOUSE_AUTO=$auto CATHOUSE_YES=${auto:-${CATHOUSE_YES:-0}} sh "$tmp/install.sh"; code=$?
+  if inside -- touchup finish $code "$@"; then rm -f "$me.previous"; exit 0; fi
+  mv -f "$me.previous" "$me"; exit 1 ;;
+esac
 
 case ${1:-} in ui|frontdesk)
   reply=$(inside -- ui) || exit 1

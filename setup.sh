@@ -46,8 +46,22 @@ for c in incus git jq sqlite3 python3; do command -v "$c" >/dev/null || { echo "
 incus list </dev/null >/dev/null 2>&1 || { echo "Can't talk to Incus. Is it initialised, and are you in the incus-admin group?" >&2; exit 1; }
 
 mkdir -p -m 700 "$T3_HOME"; chmod 700 "$T3_HOME"
+had=" $(cd "$UNITS" 2>/dev/null && echo cathouse* || true) "
+# Turns on a service. An update leaves one that was here already as it is, on or off, and never restarts T3 Code: the updater does, once no chat is working.
+on() { # unit, and "again" to restart it, so that a new version takes effect
+  if [ -n "${CATHOUSE_UPDATING:-}" ] && [[ $had == *" $1 "* ]]; then [ -z "${2:-}" ] || systemctl --user try-restart "$1"; return; fi
+  systemctl --user enable -q "$1"; if [ -n "${2:-}" ]; then systemctl --user restart "$1"; else systemctl --user start "$1"; fi
+}
+if [ -z "${CATHOUSE_UPDATING:-}" ]; then   # never at the same moment as an update by itself
+  mkdir -p "$APP"; exec 9>"$APP/install.lock"; flock -n 9 || { echo "cathouse: Waiting for an update that's being installed..."; flock 9; }
+fi
 mkdir -p "$APP" "$UNITS" "$(dirname "$ENVFILE")" "$T3_HOME/userdata" "$T3_HOME/claude"
 cp -r "$SRC/bin" "$SRC/shell" "$SRC/ui" "$SRC/uninstall.sh" "$APP/"
+# A version that somebody chose, or their own copy, is never replaced by an update.
+version=$(cat "$SRC/VERSION") channel=releases
+if [ -n "${CATHOUSE_UPDATING:-}" ]; then version=${CATHOUSE_REF#v}
+elif [ -e "$SRC/.git" ] || [ -n "${CATHOUSE_REF:-}" ]; then channel=own; fi
+echo "$version" >"$APP/version"; echo "$channel" >"$APP/channel"
 mkdir -p "$HOME/.local/bin"; ln -sf "$APP/bin/cathouse" "$HOME/.local/bin/cathouse"
 # Pi ships as a Node package. Its managed installer hoists dependencies into
 # the release directory, while a global npm install keeps them in the package.
@@ -134,6 +148,8 @@ if [ ! -f "$ENVFILE" ]; then
 # Sessions get your GitHub login from gh, and the variables you have set. Every agent can read them.
 CATHOUSE_PASS_GITHUB=on
 CATHOUSE_PASS_ENV=on
+# Installs new versions by itself, when no chat is working.
+CATHOUSE_AUTO_UPDATE=on
 # Limits for each container.
 CATHOUSE_CPU=2
 CATHOUSE_MEM=2GiB
@@ -282,10 +298,31 @@ UMask=0077
 [Install]
 WantedBy=default.target
 E
+if [ -z "${CATHOUSE_ON_MAC:-}" ]; then   # there, the Mac itself has to do it
+uPATH=${PATH//%/%%}   # finds the agents where they are now
+cat >"$UNITS/cathouse-update.service" <<E
+[Unit]
+Description=Update cathouse when no chat is working
+[Service]
+Type=oneshot
+TimeoutStartSec=infinity
+Environment="PATH=$uPATH" "CATHOUSE_T3=${uT3:-$uHOME/.local/bin/t3}" "CATHOUSE_T3_HOME=$uT3_HOME" CATHOUSE_T3_PORT=$PORT
+Environment=CATHOUSE_UI_PORT=${CATHOUSE_UI_PORT:-3781} CATHOUSE_BIND=${CATHOUSE_BIND:-127.0.0.1} CATHOUSE_PORTS=${CATHOUSE_PORTS:-}
+ExecStart=/bin/sh -c 'cd "\$\$0" && if [ -x previous/bin/cathouse-update ]; then exec previous/bin/cathouse-update --auto; else exec bin/cathouse-update --auto; fi' "$uAPP"
+E
+cat >"$UNITS/cathouse-update.timer" <<E
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=2h
+RandomizedDelaySec=20min
+[Install]
+WantedBy=timers.target
+E
+fi
 systemctl --user daemon-reload
-systemctl --user enable -q cathouse-ui.service
-systemctl --user restart cathouse-ui.service
-systemctl --user enable -q --now cathouse-clean.timer
-systemctl --user enable -q cathouse-ports.service
-systemctl --user restart cathouse-ports.service   # so an upgrade takes effect
-[ -z "$T3" ] || systemctl --user enable -q --now cathouse.service
+[ -n "${CATHOUSE_ON_MAC:-}" ] || on cathouse-update.timer
+on cathouse-ui.service again
+on cathouse-clean.timer
+on cathouse-ports.service again
+[ -z "$T3" ] || on cathouse.service
+[ -n "${CATHOUSE_UPDATING:-}" ] || rm -rf "$APP/previous" "$APP/update.json"   # what became of an earlier update doesn't matter any more
