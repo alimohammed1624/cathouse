@@ -483,7 +483,11 @@ git -C "$at" tag mine; git -C "$at" reset -q --hard origin/main; "$C" clean; che
 git -C "$at" tag -d mine >/dev/null; git -C "$at" config status.showUntrackedFiles no; touch "$at/new"; "$C" clean; check "and files that Git was told not to mention" "$("$C" lineup)" "kept for uncommitted"
 settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check "files that belong to root don't get in the way" "$(ls -d "$at") [$(ls -A "$at")]" "$at []"
 echo note >"$at/note"; say "$T4" "RUN: true" >/dev/null; check "what's put in an emptied folder stays" "$(cat "$at/note")" "note"
-"$C" rm "$T4"; linked "$far/far.git hello" "link2-$X"; mkdir "$W/mine"; echo mine >"$W/mine/file"; mv "$at" "$W/moved"; ln -s "$W/mine" "$at"
+"$C" rm "$T4"; linked "$far/far.git
+RUN: sudo mkdir -p owned/by; sudo touch owned/by/root; echo ok" "gone-$X"; "$C" rm "$T4"
+db "update orchestration_v2_projection_threads set deleted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hour') where thread_id='$T4'"; settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null
+check "not even when their container is gone" "[$(ls -d "$at" 2>/dev/null)] [$(state "$T4")] [$(ls "$B/clones" | grep "^${at##*/}")]" "[] [] []"
+linked "$far/far.git hello" "link2-$X"; mkdir "$W/mine"; echo mine >"$W/mine/file"; mv "$at" "$W/moved"; ln -s "$W/mine" "$at"
 settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null; check "a link in place of a clone isn't followed" "$(cat "$W/mine/file") $(ls "$W/moved/.git/HEAD")" "mine $W/moved/.git/HEAD"; rm "$at"; "$C" rm "$T4" >/dev/null 2>&1
 linked "$far/nothing.git hello" "missing-$X"; check "a repository that isn't there is explained" "$(jq -r .error "$W/linked")" "cathouse: couldn't get 127.0.0.1/8479/nothing: it doesn't exist"
 "$C" rm "$T4" >/dev/null 2>&1; linked "RUN: ls -A; echo empty" "plain-$X"; check "a chat without a link stays empty" "$(jq -r .reply "$W/linked")" "RESULT: empty"
