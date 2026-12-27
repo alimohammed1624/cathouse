@@ -32,6 +32,13 @@ for _ in 1 2 3 4 5; do
   [[ $to != !* ]] || break
   read -ra to <<<"$to"; words=("${to[@]}" "${words[@]:1}")
 done
+# An agent that's given a link may not notice that the repository is here already. Work in a second copy would go with the container.
+if [ "${words[0]}" = clone ] && [ -n "${T3CODE_THREAD_ID:-}" ]; then
+  plain() { sed -E 's#^[a-z+]+://##; s#^[^/@]*@##; s#^([^/:]+):([^0-9/])#\1/\2#; s#/+$##; s#\.git$##' <<<"${1,,}"; }
+  mine=$(/usr/bin/git config --get remote.origin.url) && here=$(/usr/bin/git rev-parse --show-toplevel 2>/dev/null) && for arg in "${args[@]:i + 1}"; do
+    [ "$(plain "$arg")" != "$(plain "$mine")" ] || { echo "cathouse: that repository is already here, in $here. Work in that folder: anything outside it is lost with this container." >&2; exit 1; }
+  done
+fi
 if [ "${words[0]}" = worktree ]; then
   args=("${args[@]:0:i}" "${words[@]}" "${args[@]:i + 1}")
   case ${args[i + 1]:-} in
