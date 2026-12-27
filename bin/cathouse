@@ -62,13 +62,15 @@ def note(text):   # unlike what follows "cathouse: ", never the reason that some
 
 def load_settings():
     """Settings from the env file. CATHOUSE_* can be overridden by the environment; access to models can't, or one's key could reach the other's address."""
-    global T3_HOME
+    global T3_HOME, SAVED, FOR_ONCE
+    FOR_ONCE = any(env.get(name) for name in ("CATHOUSE_PASS_GITHUB", "CATHOUSE_PASS_ENV"))   # set for this command only
     path = Path(env.get("CATHOUSE_ENV") or HOME + "/.config/cathouse/env")
     try:
         lines = path.read_text(errors="surrogateescape").split("\n")
     except OSError:
         lines = []
     saved = dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+    SAVED = set(saved)
     T3_HOME = env.get("CATHOUSE_T3_HOME") or saved.get("CATHOUSE_T3_HOME") or T3_HOME
     if any(re.match(r"ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$", key) for key in saved) or os.path.exists(T3_HOME + "/claude/.credentials.json"):
         for key in list(env):
@@ -1025,7 +1027,7 @@ def switched(name):   # both are on unless somebody says otherwise
 def portable(variables):
     """Leaves out what a container can't use: a file, socket or proxy on this computer. And a Claude plan's token, whatever it's called, as it's only for Claude Code."""
     return {name: value for name, value in variables.items() if value and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and not OWN.fullmatch(name)
-            and not re.match(r"~?/|file:|unix:|sk-ant-oat", value) and not (name.lower().endswith("_proxy") and re.search(r"\blocalhost\b|\b127\.|\[?::1", value))}
+            and not re.match(r"~?/|file:|unix:|sk-ant-oat", value) and not (re.fullmatch(r"(?i)(?!no_).*_proxy", name) and re.search(r"\blocalhost\b|\b127\.|\[?::1", value))}
 
 
 def from_shell():
@@ -1051,14 +1053,21 @@ def save(path, variables):
     os.replace(file.name, path)
 
 
-SENT = Path(HOME, ".config/cathouse/mac-env")   # what a Mac's cathouse command last sent along
+SENT = Path(HOME, ".config/cathouse/mac-env")   # what a Mac's cathouse command last sent along, for T3 Code's chats
+
+
+def sent_with(name):   # and what it sent for one command, as several can start at once
+    return RUN / f"mac-env.{name}" if re.fullmatch(r"[0-9]+", name or "") else None
 
 
 def yours():
     """Your GitHub login and variables, for a session."""
     if MAC:
         with contextlib.suppress(OSError, ValueError):
-            here = json.loads(SENT.read_text())
+            own = sent_with(env.get("CATHOUSE_MAC_ENV"))
+            here = json.loads((own or SENT).read_text())
+            if own:
+                own.unlink()
             return allowed(here, here.get("GH_TOKEN"))
         return {}
     here = from_shell() if env.get("T3CODE_THREAD_ID") else portable(env)
@@ -1071,11 +1080,10 @@ def yours():
 
 def allowed(here, token):
     result = {name: value for name, value in here.items() if name not in ("GH_TOKEN", "GITHUB_TOKEN")} if switched("CATHOUSE_PASS_ENV") else {}
-    if env.get("CATHOUSE_CODEX_URL") or env.get("CATHOUSE_CODEX_KEY"):   # a saved key must never meet another address
+    if env.get("CATHOUSE_CODEX_URL") or env.get("CATHOUSE_CODEX_KEY") or any(name.startswith("OPENAI_") for name in SAVED):   # a saved key must never meet another address
         result = {name: value for name, value in result.items() if not name.startswith("OPENAI_")}
     if token and switched("CATHOUSE_PASS_GITHUB"):
-        settings = [("credential.https://github.com.helper", ""),   # Git in there signs in with it, whichever kind of address a repository has
-                    ("credential.https://github.com.helper", '!f() { [ "$1" != get ] || printf "username=x-access-token\\npassword=%s\\n" "$GH_TOKEN"; }; f'),
+        settings = [("credential.https://github.com.helper", '!f() { [ "$1" != get ] || printf "username=x-access-token\\npassword=%s\\n" "$GH_TOKEN"; }; f'),   # after any that a repository has itself
                     ("url.https://github.com/.insteadOf", "git@github.com:"), ("url.https://github.com/.insteadOf", "ssh://git@github.com/")]
         result.update(GH_TOKEN=token, GIT_CONFIG_COUNT=str(len(settings)))
         for number_, (key, value) in enumerate(settings):
@@ -1349,7 +1357,13 @@ def main(args):
         sent = dict(pair.split("=", 1) for pair in sys.stdin.buffer.read().decode(errors="surrogateescape").split("\0") if "=" in pair)
         token = switched("CATHOUSE_PASS_GITHUB") and (sent.get("GH_TOKEN") or sent.get("GITHUB_TOKEN"))
         sent = portable(sent) if switched("CATHOUSE_PASS_ENV") else {}
-        return save(SENT, {**{name: value for name, value in sent.items() if name not in ("GH_TOKEN", "GITHUB_TOKEN")}, **({"GH_TOKEN": token} if token else {})})
+        sent = {**{name: value for name, value in sent.items() if name not in ("GH_TOKEN", "GITHUB_TOKEN")}, **({"GH_TOKEN": token} if token else {})}
+        if own := sent_with(at(0)):
+            save(own, sent)
+            for left in RUN.glob("mac-env.*"):   # of commands that never ran
+                with contextlib.suppress(FileNotFoundError):
+                    time.time() - left.stat().st_mtime < 3600 or left.unlink()
+        return None if FOR_ONCE else save(SENT, sent)
     if command == "git-login":   # on a Mac, for Git in the Linux side itself: T3 Code's, and to clone
         if at(0) == "get" and (token := yours().get("GH_TOKEN")):
             print(f"username=x-access-token\npassword={token}")

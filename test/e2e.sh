@@ -504,6 +504,9 @@ V=(E2E_TOKEN='a "b" $c' E2E_PLACE=/home/somewhere DISPLAY=:7 GH_TOKEN=gh-test)
 check "sessions get your variables and GitHub login" "$(bring "${V[@]}")" '[a "b" $c] [] [] [gh-test] password=gh-test'
 check "each can be turned off" "$(bring "${V[@]}" CATHOUSE_PASS_ENV=off) $(bring "${V[@]}" CATHOUSE_PASS_GITHUB=off)" '[] [] [] [gh-test] password=gh-test [a "b" $c] [] [] []'
 check "a saved key isn't mixed with your own OpenAI address" "$(CATHOUSE_CODEX_URL=http://localhost:1/v1 CATHOUSE_CODEX_KEY=k OPENAI_BASE_URL=http://elsewhere "$C" run "$W/bring" sh -c 'echo "[$OPENAI_BASE_URL]"' </dev/null 2>/dev/null)" "[]"
+check "nor with one you saved yourself" "$(printf 'OPENAI_API_KEY=saved\n' >"$W/env"; CATHOUSE_ENV=$W/env OPENAI_BASE_URL=http://elsewhere "$C" run "$W/bring" sh -c 'echo "[$OPENAI_BASE_URL] [$OPENAI_API_KEY]"' </dev/null 2>/dev/null)" "[] []"
+[ -e /etc/cathouse-mac ] || check "a proxy keeps its exceptions" "$(HTTP_PROXY=http://proxy.invalid:1 NO_PROXY=localhost,127.0.0.1 "$C" run "$W/bring" sh -c 'echo "$HTTP_PROXY $NO_PROXY"' </dev/null 2>/dev/null)" "http://proxy.invalid:1 localhost,127.0.0.1"
+check "a repository's own login comes first" "$(cd "$W/bring" && git init -q . && git config credential.https://github.com.helper '!echo password=own;:'; mac GH_TOKEN=gh-test; GH_TOKEN=gh-test "$C" run "$W/bring" sh -c 'printf "protocol=https\nhost=github.com\nusername=x\n\n" | git credential fill' </dev/null 2>/dev/null | grep password)" "password=own"
 "$C" rm "$W/bring"
 rc=$HOME/.bash_profile; cp "$rc" "$W/rc" 2>/dev/null || : >"$W/rc"; echo 'export E2E_TOKEN=from-shell' >>"$rc"; rm -f "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cathouse/shell-env"; mac E2E_TOKEN=from-shell
 new "vars$X" 'RUN: echo "[$E2E_TOKEN]"' >"$W/vars"; T4=$(jq -r .threadId "$W/vars"); check "and so do T3 Code's chats" "$(cat "$W/vars")" "[from-shell]"
