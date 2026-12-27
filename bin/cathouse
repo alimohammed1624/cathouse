@@ -630,7 +630,10 @@ def download(part, url, branch):
     return run_git(part, "rev-list", "--no-walk", "--all", "--not", "--remotes").stdout.split()
 
 
-def unsaved(folder_, had):
+SUBMODULE = "work in a submodule"
+
+
+def unsaved(folder_, had, kept=None):
     """Why deleting a clone would lose work, or None. If Git can't tell for certain, that's a reason too."""
     if not os.listdir(folder_):
         return None
@@ -644,10 +647,14 @@ def unsaved(folder_, had):
             return "work that Git can't check"
     for top, dirs, files in os.walk(folder_ + "/.git/modules"):   # what submodules have checked out is covered by the first check
         if "HEAD" in files:
-            for args in (("stash", "list"), ("rev-list", "-n1", "HEAD", "--branches", "--not", "--remotes")):
-                done = run_git(top, f"--git-dir={top}", *args)
-                if done.stdout.strip() or done.returncode:
-                    return "work in a submodule"
+            own = lambda *args: run_git(top, f"--git-dir={top}", *args)
+            local = "rev-list", "-n1", "--ignore-missing", "HEAD", "--all", "--not", "--remotes"
+            done, stash = own(*local), own("stash", "list")
+            if done.stdout.strip() and kept != SUBMODULE:   # unless it's only on a tag that comes from there too. Asks once, as that's over the network.
+                tags = own("ls-remote", "--tags", "origin")
+                done = own(*local, *(line.split()[0] for line in tags.stdout.splitlines()))
+            if done.stdout.strip() or stash.stdout.strip() or done.returncode or stash.returncode:
+                return SUBMODULE
             dirs[:] = [name for name in dirs if name == "modules"]
     return None
 
@@ -689,7 +696,6 @@ def set_aside(folder_, about):
     if not ours(trash):
         os.rename(trash, folder_)
         return False
-    os.mkdir(folder_)   # T3 Code can't continue a chat without its folder
     return True
 
 
@@ -699,21 +705,24 @@ def burn(trash):
     if tried.exists() and time.time() - tried.stat().st_mtime < 3600:
         return
     shutil.rmtree(trash, ignore_errors=True)
-    if not trash.exists():
+    if not trash.exists() and not tried.exists():
         return
     tried.touch()   # if this fails, there's another go in an hour
     name = name_of(f"trash:{trash}")
-    if look(name):
+    if look(name):   # left by one that failed
         incus("delete", "-f", name)
-    try:
-        incus("copy", BASE, name, "-c", "user.cathouse.unfinished=true", "-c", "user.cathouse.extra=true", "-c", "boot.autostart=false", timeout=900)
-        look(name).attach("work", "disk", source=str(trash), path="/trash", shift=str(not from_mac(trash)).lower())
-        incus("start", name)
-        inside(name, "find /trash -xdev -mindepth 1 -delete")
-    finally:
-        with contextlib.suppress(IncusError):
-            incus("delete", "-f", name)
-    os.rmdir(trash)
+    if trash.exists():
+        try:
+            incus("copy", BASE, name, "-c", "user.cathouse.unfinished=true", "-c", "user.cathouse.extra=true", "-c", "boot.autostart=false", timeout=900)
+            look(name).attach("work", "disk", source=str(trash), path="/trash", shift=str(not from_mac(trash)).lower())
+            incus("start", name)
+            inside(name, "find /trash -xdev -mindepth 1 -delete")
+        except BaseException:
+            with contextlib.suppress(IncusError):
+                incus("delete", "-f", name)
+            raise
+        incus("delete", "-f", name)
+        os.rmdir(trash)
     tried.unlink()
 
 
@@ -734,7 +743,7 @@ def discard(folder_, about, running):
                 note_clone(folder_, **about)
             return
         if not about.get("gone"):   # once that's done, anything in there is somebody's
-            why = unsaved(folder_, about.get("had", [])) if ended == "automatic" and os.path.isdir(folder_) else None
+            why = unsaved(folder_, about.get("had", []), about.get("kept")) if ended == "automatic" and os.path.isdir(folder_) else None
             if finished(thread, folder_) != ended:   # checking can take a while
                 return
             if why:
@@ -743,6 +752,7 @@ def discard(folder_, about, running):
                     print(f"{short(about['url'])}: kept, because it has {why}")
             else:
                 moved = set_aside(folder_, about)
+                os.makedirs(folder_, exist_ok=True)   # T3 Code can't continue a chat without its folder
                 note_clone(folder_, thread=thread, url=about["url"], gone=True)   # a new message brings it back
                 print(f"{short(about['url'])}: " + ("removed" if moved or not about.get("id") else "its folder isn't the one that was cloned into, so that stays"))
             if why and not deleted:
@@ -1057,7 +1067,7 @@ def clean():
         except (Failure, OSError) as error:
             print(f"{tidy(folder_)}: {error}", file=sys.stderr)
             problems += 1
-    for trash in CLONES.glob("*.trash"):
+    for trash in {path.with_suffix(".trash") for end in ("trash", "tried") for path in CLONES.glob("*." + end)}:
         try:
             burn(trash)
         except (Failure, OSError) as error:
