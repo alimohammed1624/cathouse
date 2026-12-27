@@ -10,6 +10,8 @@
   rm,      checkout <session>              remove it; its project files and agent history stay
   ui,      frontdesk                       open the web controls
   clean,   housekeeping                    stop idle containers, and remove those of archived or deleted T3 Code chats
+  services, doors [start|stop|enable|disable]
+                                           start or stop what runs in the background, or choose whether it starts by itself
   name <session>                           print the container name
   exec <session> <folder> <command...>     run a command inside it, with this environment's agent settings
 <session> is a project folder, a container name from `cathouse ls`, a T3 Code thread ID, or any name you choose."""
@@ -21,6 +23,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import signal
 import socket
 import sqlite3
@@ -497,6 +500,184 @@ def chat(thread):
     return row and dict(archived=row[0], deleted=bool(row[1]), idle=row[2] or 0, busy=bool(row[3] or row[6]), background=bool(row[6]), about=json.loads(row[4] or "{}"), project=row[5] or "")
 
 
+def ask_t3(query, *values):
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=5)) as db:
+            return db.execute(query, values).fetchall()
+    except sqlite3.Error:
+        raise Failure("can't read T3 Code's database, so nothing was changed")
+
+
+# ---- Repositories that a chat without a project asked for. Only what's cloned here is ever deleted.
+
+SCRATCH, CLONES = os.path.realpath(T3_HOME) + "/scratch", Path(T3_HOME, "clones")
+LINK = re.compile(r"""(?<![\w@:/.+-])(?:
+    (?P<web>(?:https?://)?(?:www\.)?(?P<host>github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/(?P<path>[\w.-]+(?:/[\w.~-]+)+))
+  | (?P<any>(?:https?|ssh)://(?:[\w.-]+@)?[\w.-]+(?::\d+)?/[\w./~-]+?\.git)(?![\w/-])
+  | (?P<ssh>[\w.-]+@[\w.-]+:[\w./~-]+?\.git)(?![\w/-])
+  | (?P<bare>git@[\w.-]+:[\w./~-]+[\w-]))""", re.X)
+NOT_OWNERS = "about apps collections customer-stories enterprise explore features login marketplace notifications orgs pricing search security settings sponsors topics trending users".split()
+
+
+def link_in(text):
+    """The first repository a message links to, as an address and perhaps a branch. A plain "owner/name" could be anything, so it needs its host."""
+    for match in LINK.finditer(text):
+        if not match["web"]:
+            return match["any"] or match["ssh"] or match["bare"], None
+        path, _, rest = match["path"].rstrip(".").partition("/-/")   # what GitLab puts before anything that isn't the repository
+        parts = path.split("/")
+        if match["host"] == "github.com" and parts[0] in NOT_OWNERS or len(parts) < 2:
+            continue
+        if match["host"] != "gitlab.com":
+            parts, rest = parts[:2], "/".join(parts[2:])
+        branch = re.match(r"(?:tree|src/branch)/(.+)", rest)
+        return f"https://{match['host']}/{'/'.join(parts).removesuffix('.git')}.git", branch and branch[1]
+    return None
+
+
+def short(url):
+    return re.sub(r"^(\w+://)?([\w.-]+@)?", "", url).removesuffix(".git").replace(":", "/", 1)
+
+
+def clone_at(folder_):
+    """What's known about a folder that was cloned for a chat, or None."""
+    if os.path.dirname(folder_) != SCRATCH:
+        return None
+    try:
+        return json.loads((CLONES / (os.path.basename(folder_) + ".json")).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def note_clone(folder_, **about):
+    CLONES.mkdir(exist_ok=True)
+    path = CLONES / (os.path.basename(folder_) + ".json")
+    new = path.with_suffix(".new")
+    new.write_text(json.dumps(about))
+    new.replace(path)
+
+
+def fetch(thread, cwd):
+    """If a chat without a project begins with a link to a repository, that goes into the chat's folder before its agent starts."""
+    if os.path.dirname(cwd) != SCRATCH:
+        return
+    known = clone_at(cwd)
+    if known and known.get("ready"):
+        if os.path.isdir(cwd) and os.listdir(cwd):
+            return
+    elif known:   # stopped halfway, so no agent has been in there
+        empty(cwd)
+    os.makedirs(cwd, exist_ok=True)
+    if os.listdir(cwd):
+        return
+    row = os.path.exists(DB) and ask_t3("""select json_extract(m.payload_json, '$.text') from orchestration_v2_projection_messages m
+        join orchestration_v2_projection_threads t on t.thread_id = m.thread_id
+        where m.thread_id = ? and m.role = 'user' and json_extract(t.payload_json, '$.worktreePath') = ? order by m.created_at, m.message_id limit 1""", thread, cwd)
+    link = row and link_in(row[0][0] or "")
+    if not link:
+        return
+    url, branch = link
+    note_clone(cwd, thread=thread, url=url)
+    more = {"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": env.get("GIT_SSH_COMMAND") or "ssh -o BatchMode=yes"}
+    done = subprocess.run(["git", "clone", "-q", "--", url, cwd], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace", env={**env, **more})
+    if done.returncode:
+        empty(cwd)
+        reason = next((line.split(": ", 1)[1] for line in reversed(done.stderr.splitlines()) if line.startswith(("fatal: ", "ERROR: "))), "Git didn't say why")
+        if re.search(r"could not read (Username|Password)|not found|Permission denied|Authentication failed|Could not read from remote", done.stderr):
+            reason = "it doesn't exist, or this computer's Git login can't open it"
+        raise Failure(f"couldn't get {short(url)}: {reason.rstrip('.')}. Send a message to try again.")
+    if branch:   # it may have slashes, and be followed by a path
+        parts = branch.split("/")
+        for end in range(len(parts), 0, -1):
+            name = "/".join(parts[:end])
+            if git(cwd, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{name}"):
+                git(cwd, "checkout", "-q", name, "--")
+                break
+    note_clone(cwd, thread=thread, url=url, ready=True)
+
+
+def empty(folder_):
+    """Leaves only what this computer's user isn't allowed to delete."""
+    with contextlib.suppress(FileNotFoundError):
+        for entry in os.scandir(folder_):
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path, ignore_errors=True)
+            else:
+                with contextlib.suppress(OSError):
+                    os.unlink(entry.path)
+
+
+def unsaved(folder_):
+    """Why deleting a clone would lose work, or None. If Git can't tell, that's a reason too."""
+    if not os.path.isdir(folder_) or not os.listdir(folder_):
+        return None
+    for reason, *args in (("uncommitted changes", "status", "--porcelain"), ("a stash", "stash", "list"),
+                          ("unpushed commits", "rev-list", "-n1", "HEAD", "--branches", "--not", "--remotes")):
+        # Its settings are the agent's, and mustn't start programs here.
+        done = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", f"--git-dir={folder_}/.git", f"--work-tree={folder_}", *args],
+                              cwd=folder_, stdin=subprocess.DEVNULL, capture_output=True)
+        if done.returncode:
+            return "work that Git can't check"
+        if done.stdout.strip():
+            return reason
+    return None
+
+
+def finished(thread, folder_):
+    """How a chat that got a clone ended: "chosen" if you settled or deleted it, "automatic" if T3 Code or an agent did, or None if it's still open."""
+    if not (known := chat(thread)):
+        return None
+    if not known["deleted"] and known["about"].get("settledOverride") != "settled":
+        return None
+    # Agents' subtasks and forks work in the same folder.
+    if ask_t3("""select 1 from orchestration_v2_projection_threads where thread_id != ? and deleted_at is null
+            and json_extract(payload_json, '$.worktreePath') = ? and json_extract(payload_json, '$.settledOverride') is not 'settled' limit 1""", thread, folder_):
+        return None
+    row = ask_t3("""select command_id, strftime('%s','now') - strftime('%s', accepted_at) from orchestration_command_receipts
+        where aggregate_kind = 'thread' and aggregate_id = ? and status = 'accepted' and command_type in ('thread.settle', 'thread.auto-settle', 'thread.delete') order by result_sequence desc limit 1""", thread)
+    if row and (row[0][1] or 0) < GRACE:   # it can be undone
+        return None
+    # The apps give their commands a plain ID. Everything else says where it's from.
+    return "chosen" if row and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", row[0][0]) else "automatic"
+
+
+def discard(folder_, about):
+    """Deletes a finished chat's clone and container, unless that would lose work nobody chose to lose."""
+    deleted = (chat(about["thread"]) or {}).get("deleted")
+    if about.get("gone") and not deleted:
+        return
+    ended = finished(about["thread"], folder_)
+    if not ended:
+        if about.pop("kept", None):
+            note_clone(folder_, **about)
+        return
+    room = look(name_of(about["thread"]))
+    if room and room.running and activity(room)[0] is None:   # something is still working in it
+        return
+    if ended == "automatic" and (why := unsaved(folder_)):
+        if about.get("kept") != why:
+            note_clone(folder_, **{**about, "kept": why})
+            print(f"{short(about['url'])}: kept, because it has {why}")
+        return
+    empty(folder_)
+    if os.path.isdir(folder_) and os.listdir(folder_) and room:   # Docker or sudo in there made files that belong to root
+        if not room.running:
+            incus("start", room.name)
+        inside(room.name, 'find "$1" -mindepth 1 -delete', folder_)
+    if os.path.isdir(folder_) and os.listdir(folder_):
+        raise Failure("couldn't delete everything in it. Some files belong to another user.")
+    if room:
+        forget(room)
+    if deleted:
+        with contextlib.suppress(FileNotFoundError):
+            os.rmdir(folder_)
+        (CLONES / (os.path.basename(folder_) + ".json")).unlink(missing_ok=True)
+    else:   # T3 Code can't continue a chat without its folder, so an empty one stays. A new message brings the clone back.
+        note_clone(folder_, thread=about["thread"], url=about["url"], gone=True)
+    if not about.get("gone"):
+        print(f"{short(about['url'])}: removed")
+
+
 def commands(name):
     """What was started through cathouse and is still running in a session, as argument lists."""
     found = []
@@ -639,6 +820,7 @@ def start(thread, path, profile=None, fresh=False, is_chat=None):
         (RUN / name / "used").touch()
         if not fresh:
             recover(name)
+        fetch(thread, cwd)
         room = look(name)
         if room and room.about.get("unfinished") == "true":   # nothing ever ran in it
             incus("delete", "-f", name)
@@ -809,6 +991,16 @@ def clean():
         except (Failure, OSError) as error:
             print(f"{room.name if room else 'a session'}: {error}", file=sys.stderr)
             problems += 1
+    for path in CLONES.glob("*.json"):
+        folder_ = f"{SCRATCH}/{path.stem}"
+        try:
+            if about := clone_at(folder_):
+                with hold(name_of(about["thread"]), wait=False) as free:
+                    if free:
+                        discard(folder_, about)
+        except (Failure, OSError) as error:
+            print(f"{tidy(folder_)}: {error}", file=sys.stderr)
+            problems += 1
     for old in rooms("cathouse-old-[0-9a-f]{12}"):   # left by a freshenup that worked, but couldn't tidy up
         if old.about.get("replaced") == "true":
             incus("delete", "-f", old.name)
@@ -891,12 +1083,61 @@ def lineup():
         cwd = room.about.get("cwd", "-")
         if cwd.startswith(T3_HOME + "/worktrees/"):
             cwd = re.sub(r"-[0-9a-f]{16}$", "", cwd[len(T3_HOME + "/worktrees/"):])
+        elif about := clone_at(cwd):
+            cwd = short(about["url"]) + (f" (settled, kept for {about['kept']})" if about.get("kept") else "")
         servers = [f"localhost:{note.read_text().strip()}" for note in sorted((RUN / "ports").glob(room.name + "-*.at"))] if room.running else []
         table.append((room.name, room.status + (", kept on" if room.about.get("keep") == "true" else ""),
                       f"{room.memory // 2**20}MiB" if room.memory else "-", " ".join(servers) or "-", tidy(cwd)))
+    columns(table)
+
+
+def columns(table):
     widths = [max(map(len, column)) for column in zip(*table)]
     for row in table:
         print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
+
+
+# ---- What runs in the background
+
+SERVICES = {"cathouse.service": "T3 Code server", "cathouse-ui.service": "front desk", "cathouse-ports.service": "dev server addresses", "cathouse-clean.timer": "housekeeping"}
+
+
+def systemctl(*args):
+    try:
+        done = subprocess.run(["systemctl", "--user", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=240)
+    except FileNotFoundError:
+        raise Failure("this computer has no systemd, which runs the services")
+    except subprocess.TimeoutExpired:
+        raise Failure("the services are taking too long. See how they're doing with:  cathouse services")
+    if done.returncode:
+        raise Failure("systemd couldn't do that: " + (done.stderr.strip().split("\n")[0] or "it didn't say why"))
+    return done.stdout
+
+
+def installed():
+    """The services that setup made, with their state. There's no T3 Code server without T3 Code."""
+    shown = systemctl("show", "-p", "Id,LoadState,ActiveState,UnitFileState", *SERVICES)
+    units = [dict(line.split("=", 1) for line in block.splitlines()) for block in shown.strip().split("\n\n")]
+    units = [unit for unit in units if unit["LoadState"] != "not-found"]
+    if not units:
+        raise Failure("the services aren't set up. Run the cathouse installer again.")
+    return units
+
+
+def services(action):
+    names = [unit["Id"] for unit in installed()]
+    if action not in ("", "status"):
+        systemctl(action, *names)
+    if action == "stop":   # a round of housekeeping may be under way
+        systemctl("stop", "cathouse-clean.service")
+        note("sessions keep running, but idle ones aren't stopped or removed until you start the services again")
+    table = [("SERVICE", "NOW", "STARTS BY ITSELF")]
+    states = installed()
+    for unit in states:
+        table.append((SERVICES[unit["Id"]], {"active": "running", "inactive": "stopped"}.get(unit["ActiveState"], unit["ActiveState"]), "yes" if unit["UnitFileState"] == "enabled" else "no"))
+    columns(table)
+    if action == "start" and any(unit["ActiveState"] != "active" for unit in states):
+        raise Failure("not everything started. See why with:  journalctl --user -u 'cathouse*' -n 50")
 
 
 def stopped(received, _):
@@ -919,6 +1160,10 @@ def main(args):
         if not at(0):
             raise Usage("which session?")
         return print(name_of(at(0)))
+    if command in ("services", "doors"):   # before Incus is needed, as it may be what's wrong
+        if at(0) not in ("", "status", "start", "stop", "enable", "disable") or len(rest) > 1:
+            raise Usage("that's  cathouse services  followed by start, stop, enable or disable, or by nothing to see how they're doing.")
+        return services(at(0))
     known = "run entertain ls lineup start warmup shell visit keep overnight stop lightsout fresh freshenup rm checkout clean housekeeping exec".split()
     if command not in known:
         print(f"cathouse: there's no command called {command}. Here's the menu:\n" + __doc__.split("\n", 1)[1], file=sys.stderr)

@@ -24,7 +24,7 @@ if [ "${CATHOUSE_YES:-0}" != 1 ]; then
 fi
 
 # Chats' working copies and anything cloned in T3 Code are projects too, so only what's listed here is ever deleted.
-HISTORY="caches claude codex opencode pi usage-host-id userdata"
+HISTORY="caches claude clones codex opencode pi usage-host-id userdata"
 KEYS="codex/shell_snapshots claude/shell-snapshots"   # agents keep a copy of their environment here, saved keys included
 if [ -n "$mac" ]; then
   docker rm -f cathouse >/dev/null 2>&1 || true

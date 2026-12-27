@@ -220,7 +220,13 @@ def place(cwd):
         name = re.sub(r"-[0-9a-f]{16}$", "", str(path.relative_to(T3_HOME / "worktrees")))
         return dict(project=name, where="T3 Code chat", path="T3 Code chat")
     if path.is_relative_to(T3_HOME / "scratch"):
-        return dict(project=path.name, where="T3 Code chat", path="T3 Code chat without a project")
+        try:
+            about = json.loads((T3_HOME / "clones" / (path.name + ".json")).read_text())
+            name = re.sub(r"^(\w+://)?([\w.-]+@)?[^/:]+(:\d+)?[/:]", "", about["url"]).removesuffix(".git")
+            kept = f"Settled, kept for {about['kept']}" if about.get("kept") else "T3 Code chat"
+            return dict(project=name, where=kept, path="T3 Code chat with its own clone")
+        except (OSError, ValueError, KeyError):
+            return dict(project=path.name, where="T3 Code chat", path="T3 Code chat without a project")
     full = "~/" + str(path.relative_to(HOME)) if path.is_relative_to(HOME) else str(path)
     parts = full.split("/")
     short = "/".join([parts[0], "…", *parts[-2:]]) if len(parts) > 4 else full
@@ -637,7 +643,7 @@ def open_ui():
                     time.sleep(3)
             return
         time.sleep(.1)
-    sys.exit("The web controls are unavailable. Check the cathouse-ui user service.")
+    sys.exit("cathouse: the front desk isn’t running. Start it with:  cathouse services start")
 
 
 if __name__ == "__main__":
