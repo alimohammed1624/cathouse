@@ -205,6 +205,13 @@ esac
         save(url="http://elsewhere.test", key="")       # and another one never gets it
         self.assertEqual(saved(), ["ANTHROPIC_AUTH_TOKEN=none"])
 
+    def test_passing(self):
+        self.assertEqual(self.status()["passing"], {"github": True, "variables": True})
+        self.send(action="passing", what="github", on=False)
+        self.assertEqual(self.status()["passing"], {"github": False, "variables": True})
+        self.send(400, action="passing", what="PATH", on=False)
+        self.send(400, action="passing", what="github", on="no")
+
     def test_custom_limits(self):
         self.env.write_text(self.env.read_text() + "\nCATHOUSE_MEM=1536MiB\n")
         now = self.status()

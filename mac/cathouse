@@ -18,7 +18,7 @@ esac
 inside() { # docker-options... -- arguments; waits if the Linux side is still starting
   set -- "$@"; o=; while [ "$1" != -- ]; do o="$o $1"; shift; done; shift
   docker exec $o -u "$user" -w "$dir" -e TERM="${TERM:-xterm-256color}" -e COLORTERM -e LANG=C.UTF-8 \
-    -e XDG_RUNTIME_DIR="$run" -e HOME="/home/$user" -e USER="$user" cathouse sh -c '
+    -e CATHOUSE_PASS_GITHUB -e CATHOUSE_PASS_ENV -e CATHOUSE_MAC_ENV -e XDG_RUNTIME_DIR="$run" -e HOME="/home/$user" -e USER="$user" cathouse sh -c '
       systemctl is-system-running --wait >/dev/null 2>&1
       n=0; until [ -w "$XDG_RUNTIME_DIR" ] && incus query /1.0 </dev/null >/dev/null 2>&1; do
         n=$((n + 1)); [ $n -lt 60 ] || { echo "cathouse: the Linux side did not start. See: docker logs cathouse" >&2; exit 1; }; sleep 0.5
@@ -27,6 +27,13 @@ inside() { # docker-options... -- arguments; waits if the Linux side is still st
       [ ! -e "$job.end" ] || { rm -f "$job" "$job.end"; exit 130; }   # stopped before it began
       exec "$HOME/.local/bin/cathouse" "$@"' sh "$job" "$@"
 }
+
+# This Mac's GitHub login and variables, for sessions and for T3 Code's chats. The Linux side leaves out what makes no sense there.
+send() {
+  [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || ! command -v gh >/dev/null || GH_TOKEN=$(gh auth token --hostname github.com 2>/dev/null </dev/null) || GH_TOKEN=
+  export GH_TOKEN; perl -e 'print map { "$_=$ENV{$_}\0" } keys %ENV' | inside -i -- mac-env "$@"; rm=$?; docker exec cathouse rm -f "$job" >/dev/null 2>&1; return $rm
+}
+case ${1:-} in mac-env) send; exit ;; run|entertain|shell|visit|exec) (send $$) && export CATHOUSE_MAC_ENV=$$ ;; esac
 
 case ${1:-} in ui|frontdesk)
   reply=$(inside -- ui) || exit 1
