@@ -23,6 +23,10 @@ die() { printf '%s\n' "cathouse: error: $*" >&2; exit 1; }
 later() { printf '%s\n' "cathouse: $*" >&2; exit 3; }   # nothing was changed, and an update by itself can't go on
 have() { command -v "$1" >/dev/null 2>&1; }
 has_pool() { incus query /1.0/storage-pools </dev/null 2>/dev/null | grep -q /storage-pools/; }   # some versions print help, and succeed, when Incus is stopped
+lost_network() { # prints the bridge that containers use, if Incus has it but Linux doesn't. Only a restart of Incus brings that back.
+  net=$(incus profile device get default eth0 network </dev/null 2>/dev/null) && [ -n "$net" ] && [ ! -e "/sys/class/net/$net" ] || return 0
+  ! incus query "/1.0/networks/$net" </dev/null 2>/dev/null | grep -q '"type": *"bridge"' || echo "$net"
+}
 has_tty() { (: </dev/tty) 2>/dev/null; }
 ask() { printf '%s' "$1" >/dev/tty; IFS= read -r REPLY </dev/tty || REPLY=; }
 dots() { while [ -t 1 ] && sleep 3 && kill -0 $$ 2>/dev/null; do printf .; done; }   # something to look at while it works
@@ -49,7 +53,7 @@ sign_in() { # agent arguments...
 # Runs as root. Only does what's missing.
 prepare_system='
 set -eu
-user=$1 pool=$2 packages=$3
+user=$1 pool=$2 packages=$3 lost=$4
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 if [ -n "$packages" ]; then
   log=$(mktemp)
@@ -71,6 +75,10 @@ for f in /etc/subuid /etc/subgid; do
 done
 systemctl enable -q --now incus.socket   # Arch leaves it off, so nothing would work after a restart
 systemctl start incus.service
+if [ -n "$lost" ]; then
+  systemctl restart incus.service
+  [ -e "/sys/class/net/$lost" ] || { echo "cathouse: Incus could not bring back its network $lost. See:  journalctl -u incus" >&2; exit 1; }
+fi
 if ! incus query /1.0/storage-pools </dev/null 2>/dev/null | grep -q /storage-pools/; then
   incus admin init --preseed <<P
 storage_pools:
@@ -298,15 +306,17 @@ main() {
   for pair in $tools; do
     have "${pair%%:*}" || packages="$packages ${pair#*:}"
   done
+  lost=$(lost_network)
   if [ -n "${CATHOUSE_ON_MAC:-}" ]; then
-    has_pool || sudo sh -c "$prepare_system" cathouse "$(id -un)" "$CATHOUSE_POOL" ""
+    { has_pool && [ -z "$lost" ]; } || sudo sh -c "$prepare_system" cathouse "$(id -un)" "$CATHOUSE_POOL" "" "$lost"
   elif [ -n "${CATHOUSE_AUTO:-}" ]; then   # an update by itself never uses sudo
-    [ -z "$packages" ] && has_pool || later "this version needs to change something on this computer."
-  elif [ -n "$packages" ] || ! has_pool || needs_repair; then
+    [ -z "$packages" ] && has_pool && [ -z "$lost" ] || later "this version needs to change something on this computer."
+  elif [ -n "$packages" ] || ! has_pool || [ -n "$lost" ] || needs_repair; then
     [ -d "/lib/modules/$(uname -r)" ] || die "this computer's kernel was updated since it started. Restart it, then run this again."
     say "cathouse needs to change a few things on this computer, using sudo:"
     [ -z "$packages" ] || echo "  - install packages: $packages"
     echo "  - start Incus with this computer, and set it up if it isn't already, with up to ${CATHOUSE_POOL:-15GiB} of disk for containers"
+    [ -z "$lost" ] || echo "  - restart Incus, to bring back its network $lost, which is missing"
     echo "  - add you to the incus-admin group, which is equivalent to root access"
     echo "  - raise a few Linux limits, so many containers can run at once"
     echo "  - keep your services running after you log out"
@@ -320,7 +330,7 @@ main() {
     say "Setting up the system..."
     sudo true   # asks for a password before the dots start
     dots & dots=$!
-    sudo sh -c "$prepare_system" cathouse "$(id -un)" "${CATHOUSE_POOL:-15GiB}" "$packages" || { kill $dots 2>/dev/null || true; exit 1; }
+    sudo sh -c "$prepare_system" cathouse "$(id -un)" "${CATHOUSE_POOL:-15GiB}" "$packages" "$lost" || { kill $dots 2>/dev/null || true; exit 1; }
     kill $dots 2>/dev/null || true; ! [ -t 1 ] || echo   # without a terminal, the dots have already stopped
   fi
 
