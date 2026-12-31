@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 """cathouse: a disposable Incus container for each coding agent session.
-  ls,      lineup                          list the containers
+  ls,      lineup [--json]                 list the containers, and what they're up to
   start,   warmup <folder>                 create or start one, without running anything in it
   run,     entertain <folder> [command...] run an agent or any command on a folder, in the folder's own container
   shell,   visit <session>                 open a shell inside it
@@ -293,6 +293,9 @@ def expected(room):
     """The front desk says which container it means, as another may have taken its place."""
     if env.get("CATHOUSE_EXPECT") and room.uuid != env["CATHOUSE_EXPECT"]:
         raise Failure("that session got a fresh container in the meantime. Check it, then try again.")
+    # And how it was when somebody agreed to interrupt it, or not. By now, nothing else can start in it.
+    if (was := env.get("CATHOUSE_WAS")) and room.running and (was != "running" or preparing(room.name) or doing(room, commands(room.name, only_look=True), [])["now"] in ("working", "in use")):
+        raise Failure("that session started working in the meantime. Check it, then try again.")
 
 
 # ---- What a session can see
@@ -732,7 +735,7 @@ def sharing(thread, folder_):
         where thread_id = ? or json_extract(payload_json, '$.worktreePath') = ?""", thread, folder_)
 
 
-def finished(thread, folder_):
+def finished(thread, folder_, grace=GRACE):
     """How the chats in a cloned folder ended: "chosen" if you settled or deleted them, "automatic" if T3 Code or an agent did, or None if one is still open.
     Forks work in the same folder, and so do an agent's helpers, which T3 Code settles by itself."""
     ends = []
@@ -746,7 +749,7 @@ def finished(thread, folder_):
         row = ask_t3("""select command_id, strftime('%s','now') - strftime('%s', accepted_at) from orchestration_command_receipts
             where aggregate_kind = 'thread' and aggregate_id = ? and status = 'accepted' and command_type in ('thread.settle', 'thread.auto-settle', 'thread.delete')
             order by result_sequence desc limit 1""", other)
-        if row and (row[0][1] or 0) < GRACE:   # it can be undone
+        if row and (row[0][1] or 0) < grace:   # it can be undone
             return None
         if not helper:   # the apps give their commands a plain ID, and everything else says where it's from
             ends.append(bool(row and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", row[0][0])))
@@ -833,23 +836,49 @@ def discard(folder_, about, running):
             record(folder_).unlink(missing_ok=True)
 
 
-def commands(name, only_look=False):
-    """What was started through cathouse and is still running in a session, as argument lists."""
-    found = []
+def everything(end_in=None):
+    """What was started through cathouse and is still running, as session -> argument lists. Ends what a closed window left in one session, if that's named."""
+    found = {}
     for process in Path("/proc").glob("[0-9]*"):
         with contextlib.suppress(OSError):
+            if (process / "comm").read_bytes() != b"incus\n" or process.stat().st_uid != UID:   # asking a busy program for its arguments can take long
+                continue
             args = (process / "cmdline").read_bytes().split(b"\0")
-            if len(args) > 3 and args[0].rpartition(b"/")[2] == b"incus" and args[1:3] == [b"exec", name.encode()] and process.stat().st_uid == UID:
+            if len(args) > 3 and args[1] == b"exec" and re.fullmatch(SESSION.encode(), args[2]):   # you may use Incus for other things
                 if b"-t" in args[3:5] and os.readlink(process / "fd/0").endswith(" (deleted)"):
-                    only_look or os.kill(int(process.name), signal.SIGKILL)   # its window was closed, which Incus doesn't notice while nothing is printed
+                    args[2].decode() == end_in and os.kill(int(process.name), signal.SIGKILL)   # its window was closed, which Incus doesn't notice while nothing is printed
                     continue
-                found.append(args)
+                found.setdefault(args[2].decode(errors="replace"), []).append(args)
     return found
+
+
+def preparing(name):
+    """Whether a command for this session is still on its way. It says so before it begins, and becomes one of commands() under the same process ID."""
+    found = False
+    for note_ in RUN.glob(name + ".begins-*"):
+        with contextlib.suppress(OSError):
+            if Path("/proc", note_.name.rpartition("-")[2], "comm").read_bytes() == b"cathouse\n":
+                found = True
+                continue
+        note_.unlink(missing_ok=True)
+    return found
+
+
+def commands(name, only_look=False):
+    """The same for one session. Ends what was left by a closed window, unless it's only to look."""
+    return everything(None if only_look else name).get(name, [])
 
 
 def by_hand(args):
     """Whether it's somebody's own command or terminal, and not an agent that T3 Code keeps ready between turns."""
     return b"cathouse-t3" not in args
+
+
+def started(args):
+    """The program that such a command runs in the container."""
+    for marker in (b"cathouse", b"cathouse-t3"):   # followed by its settings, its folder and itself, as run_in puts them
+        if marker in args[5:-3]:
+            return os.path.basename(args[args.index(marker, 5) + 3]).decode(errors="replace")
 
 
 def activity(room):
@@ -1171,6 +1200,8 @@ def approve(key):
 
 def run_in(thread, path, *command):
     agent = os.path.basename(command[0])
+    preparing(name_of(thread))   # clears up what earlier ones left
+    (RUN / f"{name_of(thread)}.begins-{os.getpid()}").touch()
     room = start(thread, path, {"pi": "api", "opencode": "api", "codex": "plan", "claude": "plan"}.get(agent))
     env.update(CATHOUSE_T3_HOME=T3_HOME, CODEX_HOME=T3_HOME + "/codex")   # where history lives, whoever starts the agent
     if room.about.get("profile") == "api":
@@ -1369,16 +1400,77 @@ def refresh(typed, told=False):
     return new
 
 
+def addresses(name):
+    """The ports that a session's servers have on this computer."""
+    found = {}
+    for file in (RUN / "ports").glob(name + "-*.at"):
+        with contextlib.suppress(OSError, ValueError):   # it may just be going
+            found[int(file.stem.rpartition("-")[2])] = int(file.read_text())
+    return dict(sorted(found.items()))
+
+
+def doing(room, running, unknown):
+    """What a session is up to, as housekeeping sees it: now is "working", "in use" or "idle", idle for how many seconds, and going is when an archived or deleted chat's container goes.
+    Settled is how its chats ended, "chosen" or "automatic", if housekeeping is about to clean up the clone that was made for them, or to say why it's kept. None for what it can't tell. Only looks."""
+    about = dict(now="in use" if room.running and running else None, idle=None, title=None, going=None, settled=None, over=None)   # as far as it can be told without T3 Code
+    try:
+        if unknown:   # it couldn't be read for another one, and waiting for it each time takes long
+            return about
+        known, cwd = chat(room.thread), room.about.get("cwd", "")
+        if room.running:
+            used = RUN / room.name / "used"
+            if known and known["busy"]:
+                about["now"] = "working"
+            elif any(map(by_hand, running)) or running and not known:   # a terminal, or an agent in one
+                about["now"] = "in use"
+            else:
+                quiet = ([time.time() - used.stat().st_mtime] if used.exists() else []) + ([known["idle"]] if known else [])
+                about.update(now="idle", idle=int(max(0, min(quiet, default=0))))
+        if not known:
+            return about
+        about["title"], clone = known["about"].get("title"), clone_at(cwd)
+        if known["deleted"]:
+            with_clone = clone and not clone.get("gone") and all(gone for _, gone in sharing(clone["thread"], cwd))
+            about.update(going=GRACE if with_clone and not finished(clone["thread"], cwd) else 0, over="deleted")
+        elif known["archived"] is not None:
+            about.update(going=max(0, GRACE - known["archived"]), over="archived")
+        elif clone and not clone.get("kept") and not clone.get("gone") and room.about.get("keep") != "true" and about["now"] in (None, "idle"):
+            if ended := finished(clone["thread"], cwd, 0):
+                about.update(settled=ended, over="settled")
+    except Failure:
+        unknown.append(room.name)
+    except OSError:   # it may just be going
+        pass
+    return about
+
+
+def as_json():
+    found, running, unknown = [], everything(), []
+    for room in rooms():
+        mine = running.get(room.name, [])
+        about, kept = doing(room, mine, unknown), room.about.get("keep") == "true"
+        stops = about["now"] == "idle" and not kept and not about["settled"]
+        found.append(dict(session=room.name, id=room.uuid, folder=room.about.get("cwd", ""), chat=about["title"], state=room.status, doing=about["now"], idleSeconds=about["idle"],
+                          stopsInSeconds=max(0, IDLE - about["idle"]) if stops else None, removedInSeconds=about["going"], settled=about["settled"], keptOn=kept, memoryBytes=room.memory, diskBytes=room.disk,
+                          agents=sorted({name for args in mine if (name := started(args)) in AGENTS}) if room.running else [],
+                          servers=[dict(port=port, address=f"http://localhost:{here}") for port, here in addresses(room.name).items()] if room.running else []))
+    print(json.dumps(found, indent=2))
+
+
 def lineup():
     table = [("SESSION", "STATE", "MEMORY", "DISK", "DEV SERVERS", "PROJECT")]
+    running, unknown = everything(), []
     for room in rooms():
         cwd = room.about.get("cwd", "-")
         if cwd.startswith(T3_HOME + "/worktrees/"):
             cwd = re.sub(r"-[0-9a-f]{16}$", "", cwd[len(T3_HOME + "/worktrees/"):])
         elif about := clone_at(cwd):
             cwd = short(about["url"]) + (f" (settled, kept for {about['kept']})" if about.get("kept") else "")
-        servers = [f"localhost:{note.read_text().strip()}" for note in sorted((RUN / "ports").glob(room.name + "-*.at"))] if room.running else []
-        table.append((room.name, room.status + (", kept on" if room.about.get("keep") == "true" else ""),
+        servers = [f"localhost:{here}" for here in addresses(room.name).values()] if room.running else []
+        about_it = doing(room, running.get(room.name, []), unknown)
+        now = about_it["now"] if about_it["idle"] is None else f"idle {about_it['idle'] // 60}m" if about_it["idle"] >= 60 else "idle <1m"
+        now = ", ".join(filter(None, (now, about_it["over"])))
+        table.append((room.name, room.status + (", kept on" if room.about.get("keep") == "true" else "") + (f", {now}" if now else ""),
                       f"{room.memory // 2**20}MiB" if room.memory else "-", size(room.disk), " ".join(servers) or "-", tidy(cwd)))
     for path in CLONES.glob("*.json"):   # what's left of deleted chats
         about = clone_at(f"{SCRATCH}/{path.stem}")
@@ -1768,7 +1860,7 @@ def explain(command):
     print("\n".join(lines + ["<session> is" + __doc__.rpartition("<session> is")[2]] * ("<session>" in lines[0])))
 
 
-ALONE = "ls lineup ui frontdesk clean housekeeping version --version".split()   # these take nothing
+ALONE = "ui frontdesk clean housekeeping version --version".split()   # these take nothing
 
 
 def main(args):
@@ -1777,6 +1869,8 @@ def main(args):
     # Asking how something works never does it. What follows a folder belongs to the command that runs there.
     if command not in ("", "-h", "--help") and {"-h", "--help"} & set(rest[:dict(run=1, entertain=1, exec=2).get(command, len(rest))]):
         return explain(command.lstrip("-"))
+    if command in ("ls", "lineup") and rest not in ([], ["--json"]):
+        raise Usage(f"{command} takes --json, and nothing else.")
     if command in ALONE and rest or command in ("update", "touchup") and rest not in ([], ["--auto"]):
         raise Usage(f"{command} stands on its own.")
     if command in ("update", "touchup"):
@@ -1849,7 +1943,7 @@ def main(args):
         env["CATHOUSE_ALLOW_SHARED"] = "1"   # a folder always gets the same container, so its own checkout is safe to use
         run_in("folder:" + cwd, cwd, *(rest[1:] or ["/bin/bash"]))
     elif command in ("ls", "lineup"):
-        lineup()
+        as_json() if rest else lineup()
     elif command in ("start", "warmup"):
         if not at(0):
             raise Usage("which project folder?")
@@ -1876,7 +1970,7 @@ def main(args):
         with session(at(0)) as room:
             room.remember(keep="false" if at(1) == "off" else "true")
     elif command in ("stop", "lightsout"):
-        with session(at(0)) as room:
+        with session(at(0), ends=True) as room:
             halt(room)
     elif command in ("fresh", "freshenup", "rm", "checkout"):
         yes = [word for word in rest if word in ("-y", "--yes")]

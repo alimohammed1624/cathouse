@@ -179,7 +179,7 @@ second gets the next free one. `cathouse lineup` shows each session's addresses,
 | Project files and agent history | Kept | Kept |
 | Packages, databases and files outside the project | Kept | **Gone** |
 
-`cathouse lineup` shows how much disk each container uses, which is what you get back when you check it out. `checkout` and
+`cathouse lineup` shows which sessions are working, in use or idle, and `cathouse lineup --json` is the same for scripts. It also shows how much disk each container uses, which is what you get back when you check it out. `checkout` and
 `freshenup` ask first when you type them. Scripts aren't asked, and neither are you with `--yes`.
 
 Containers stop after 30 idle minutes and start again when you next use them. An open terminal, a
