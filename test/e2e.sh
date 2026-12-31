@@ -105,6 +105,39 @@ if [ -x "$HOME/.local/share/cathouse/bin/pi-real" ]; then
 fi
 mkdir "$W/doomed"; $C run "$W/doomed" true </dev/null; rmdir "$W/doomed"
 check "a deleted folder's session can be removed" "$($C checkout "$W/doomed" 2>&1; $C lineup | grep -c doomed)" "0"
+answer() { script -qec "'$C' $2" /dev/null <<<"$1" 2>&1 | tr -d '\r'; }   # as somebody at a terminal
+$C run "$W/plain" sudo touch /opt/mine </dev/null
+check "asking for help removes nothing" "$($C rm --help; $C checkout "$W/plain" -h; $C fresh --help; $C clean --help; $C update --help; $C run "$W/plain" ls /opt/mine </dev/null 2>&1)" "/opt/mine"
+check "asks before removing" "$(answer n "rm '$W/plain'"; $C run "$W/plain" ls /opt/mine </dev/null 2>&1)" "/opt/mine"
+check "and says what goes, and what doesn't" "$(answer n "rm '$W/plain'")" "nothing was changed"
+check "a half-typed answer is no" "$(python3 -I -c 'import os, pty, sys, time
+pid, end = pty.fork()
+if not pid: os.execv(sys.argv[1], [sys.argv[1], "rm", sys.argv[2]])
+time.sleep(3); os.write(end, b"y\4\n"); time.sleep(3)' "$C" "$W/plain"; $C run "$W/plain" ls /opt/mine </dev/null 2>&1)" "/opt/mine"
+printf '%q rm %q\necho went-on\n' "$C" "$W/spare" >"$W/tidy2.sh"; mkdir "$W/spare"; $C run "$W/spare" true </dev/null
+check "a script isn't asked, even at a terminal" "$(timeout 60 script -qec "bash --norc -ic 'bash $W/tidy2.sh; true'" /dev/null </dev/null 2>&1 | tr -d '\r' | grep -v 'job control\|process group'; $C lineup | grep -c /spare)" "went-on
+0"
+mkdir "$W/slow" "$W/slowbin"; printf '#!/bin/sh\n[ "$1" != copy ] || sleep 6\nexec %s "$@"\n' "$(command -v incus)" >"$W/slowbin/incus"; chmod +x "$W/slowbin/incus"
+PATH=$W/slowbin:$PATH $C start "$W/slow" >/dev/null 2>&1 & sleep 2; answer n "rm '$W/slow'" >/dev/null; wait $!
+check "one that was only being made isn't removed unasked" "$($C lineup | grep -c /slow)" "1"; "$C" rm "$W/slow"
+keys() { python3 -I -c 'import os, pty, sys, time
+pid, end = pty.fork()
+if not pid: os.execvp("bash", ["bash", "--norc", "-i"])
+for line in sys.argv[1:]: time.sleep(1.5); os.write(end, line.encode() + b"\n")
+time.sleep(3)' "$@"; }   # typed at a shell, one after the other
+$C run "$W/spare" true </dev/null; keys "bash --norc -i" "set +m" "$C rm $W/spare" n
+check "asks in a shell without job control, too" "$($C lineup | grep -c /spare)" "1"
+check "but not a script that a terminal was opened for" "$(timeout 60 python3 -I -c 'import pty, sys; pty.spawn(["bash", sys.argv[1]])' "$W/tidy2.sh" </dev/null 2>&1 | tr -d '\r'; $C lineup | grep -c /spare)" "went-on
+0"
+check "a pipeline isn't asked" "$(script -qec "'$C' name '$W/plain' | cat; '$C' rm nothing-$X | cat" /dev/null </dev/null 2>&1)" "there's no session for"
+q=$($C name "folder:$W/plain"); $C stop "$W/plain"; incus rename "$q" "cathouse-old-${q#cathouse-}" </dev/null; incus copy cathouse-base/ready "$q" </dev/null
+answer n "rm '$W/plain'" >/dev/null; check "saying no leaves even a half-finished fresh one as it was" "$(incus list "^cathouse-(old-)?${q#cathouse-}\$" -c n -f csv </dev/null | paste -sd' ')" "cathouse-${q#cathouse-} cathouse-old-${q#cathouse-}"
+check "asks before getting a fresh one" "$(answer "" "freshenup '$W/plain'"; $C run "$W/plain" ls /opt/mine </dev/null 2>&1)" "/opt/mine"
+check "removes it if you agree" "$(answer y "checkout '$W/plain'"; $C lineup | grep -c "/plain$")" "0"
+$C run "$W/plain" sudo touch /opt/mine </dev/null
+check "or without asking" "$(answer "" "rm --yes '$W/plain'"; $C lineup | grep -c "/plain$")" "0"
+$C run "$W/plain" sh -c 'touch made; head -c 60M /dev/urandom >/var/tmp/big; sync' </dev/null
+check "lineup shows what each one uses" "$($C lineup | grep "/plain$" | grep -cE ' ([6-9][0-9]|1[0-4][0-9])MiB ')" "1"
 check "lineup says what's kept on" "$($C overnight "$W/plain"; $C lineup | grep "/plain$"; $C overnight "$W/plain" off)" "running, kept on"
 check "says when setup didn't finish" "$(CATHOUSE_BASE=cathouse-base/nothing PATH=$W/half:$PATH; mkdir -p "$W/half" "$W/never"; printf '#!/bin/sh\ncase "$*" in "snapshot list cathouse-base"*) exit 0 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/half/incus"; chmod +x "$W/half/incus"; CATHOUSE_BASE=$CATHOUSE_BASE PATH=$PATH $C run "$W/never" true </dev/null 2>&1)" "setup didn't finish"
 check "won't share this computer's system folders" "$(for d in /etc /var /usr/bin /boot; do $C run $d true </dev/null 2>&1; done | grep -c "can't be shared")" "4"

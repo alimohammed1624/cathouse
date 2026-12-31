@@ -6,8 +6,8 @@
   shell,   visit <session>                 open a shell inside it
   keep,    overnight <session> [off]       keep it running even when idle
   stop,    lightsout <session>             stop it
-  fresh,   freshenup <session>             same session, fresh container
-  rm,      checkout <session>              remove it; its project files and agent history stay
+  fresh,   freshenup <session> [--yes]     same session, fresh container. Asks first, unless you say --yes
+  rm,      checkout <session> [--yes]      remove it; its project files and agent history stay. Asks first, too
   ui,      frontdesk                       open the web controls
   clean,   housekeeping                    stop idle containers, and remove those of archived or deleted T3 Code chats
   update,  touchup                         get the newest version. It also does that by itself, when no chat is working
@@ -18,6 +18,8 @@
   services disable, byappointment          only start it when you ask
   name <session>                           print the container name
   exec <session> <folder> <command...>     run a command inside it, with this environment's agent settings
+  version                                  print the version
+  help [command]                           this menu, or one line of it
 <session> is a project folder, a container name from `cathouse ls`, a T3 Code thread ID, or any name you choose."""
 import contextlib
 import fcntl
@@ -145,6 +147,7 @@ class Room:
         self.name, self.status = data["name"], data["status"].lower()
         self.devices, self.all_devices = data.get("devices") or {}, data.get("expanded_devices") or {}
         self.memory = ((data.get("state") or {}).get("memory") or {}).get("usage") or 0
+        self.disk = (((data.get("state") or {}).get("disk") or {}).get("root") or {}).get("usage") or 0   # its own, without what it shares with the base
         config = data.get("config") or {}
         self.uuid = config.get("volatile.uuid", "")
         self.about = {key.removeprefix("user.cathouse."): value for key, value in config.items() if key.startswith("user.cathouse.")}
@@ -200,13 +203,47 @@ def halt(room):   # asks nicely first
     room.status, room.running = "stopped", False
 
 
-def storage_full():
+def storage():
+    """The pool that containers are in, and how many bytes of it are used and there. Nothing if Incus can't say."""
     try:
         pool = look("cathouse-base").all_devices["root"]["pool"]
         space = json.loads(incus("query", f"/1.0/storage-pools/{pool}/resources"))["space"]
-        return space["total"] - space["used"] < min(space["total"] / 20, 2**30)   # btrfs runs out a little before it says so
+        return pool, int(space["used"]), int(space["total"])
     except (Failure, AttributeError, KeyError, ValueError, TypeError):
-        return False
+        return None
+
+
+def storage_full():
+    pool, used, total = storage() or ("", 0, 0)
+    return bool(total) and total - used < min(total / 20, 2**30)   # btrfs runs out a little before it says so
+
+
+def size(count):
+    return f"{count / 2**30:.1f}GiB" if count >= 2**30 else f"{count // 2**20}MiB" if count >= 2**20 else f"{count // 2**10}KiB" if count >= 2**10 else "-"
+
+
+def free_at(place):
+    """What the disk that a folder is on has left, going by the nearest one above it that this user can ask about."""
+    for folder_ in (place, *place.parents):
+        with contextlib.suppress(OSError):
+            return shutil.disk_usage(folder_).free
+    return 0
+
+
+def crowded(sessions):
+    """What to do about storage that's filling up, before it stops every session. None while there's room."""
+    pool, used, total = storage() or ("", 0, 0)
+    if not total or used / total < 0.8:
+        return None
+    text = f"The storage for containers is {used * 100 // total}% full: {size(used)} of {size(total)}." + " Removing a session gives back what's under DISK." * bool(sessions)
+    more = -(-total * 3 // 2**31)   # half as much again
+    with contextlib.suppress(Failure, OSError, ValueError, KeyError, TypeError):   # one that's a file can grow, if there's room for it
+        about = json.loads(incus("query", f"/1.0/storage-pools/{pool}"))
+        file = Path(about["config"]["source"])
+        if not MAC and about["driver"] in ("btrfs", "zfs", "lvm") and file.suffix == ".img":
+            fits = free_at(file.parent) > (more + 5) * 2**30 - used
+            text += f"\nTo let them use more of this computer's disk:  incus storage set {pool} size={more}GiB" if fits else "\nThey can only get more once this computer's own disk has more room."
+    return text
 
 
 def failed(text, error=None):
@@ -779,7 +816,7 @@ def discard(folder_, about, running):
             record(folder_).unlink(missing_ok=True)
 
 
-def commands(name):
+def commands(name, only_look=False):
     """What was started through cathouse and is still running in a session, as argument lists."""
     found = []
     for process in Path("/proc").glob("[0-9]*"):
@@ -787,7 +824,7 @@ def commands(name):
             args = (process / "cmdline").read_bytes().split(b"\0")
             if len(args) > 3 and args[0].rpartition(b"/")[2] == b"incus" and args[1:3] == [b"exec", name.encode()] and process.stat().st_uid == UID:
                 if b"-t" in args[3:5] and os.readlink(process / "fd/0").endswith(" (deleted)"):
-                    os.kill(int(process.name), signal.SIGKILL)   # its window was closed, which Incus doesn't notice while nothing is printed
+                    only_look or os.kill(int(process.name), signal.SIGKILL)   # its window was closed, which Incus doesn't notice while nothing is printed
                     continue
                 found.append(args)
     return found
@@ -1232,7 +1269,52 @@ def session(typed, ends=False):
         yield room
 
 
-def refresh(typed):
+GOES = "That deletes its packages, databases and files outside the project. The project and the agent's history stay."
+
+
+def meant(typed):
+    """The container that find() would settle on, without settling anything."""
+    for name in (name_of("folder:" + os.path.realpath(typed)), name_of(typed)):
+        old = look(name.replace("cathouse-", "cathouse-old-"))
+        if room := old if old and old.about.get("replaced") != "true" else look(name):   # an interrupted freshenup goes back to the old one
+            return room
+
+
+def by_a_person():
+    """Whether somebody typed this at a terminal. A shell gives what's typed a process group of its own, or without job control the one that it's in itself.
+    What a script runs is in the script's."""
+    if not all(map(os.isatty, (0, 1, 2))):
+        return False
+    if os.getpgrp() == os.getpid():
+        return True
+    with contextlib.suppress(OSError):
+        first = Path(f"/proc/{os.getpgrp()}/cmdline").read_text(errors="replace").rstrip("\0").split("\0")
+        return bool(re.fullmatch(r"-?(.*/)?\w*sh", first[0])) and all(word.startswith("-") and word != "-c" for word in first[1:])   # an interactive shell
+    return False
+
+
+def sure(typed, question):
+    """Asks before deleting a container, if somebody typed this at a terminal, and returns whether it did. Until then it only looks. The front desk has asked already."""
+    if not typed or not by_a_person():
+        return False
+    room = meant(typed)
+    if not room:
+        raise Failure(f"there's no session for {typed}. See them with:  cathouse lineup")   # one that's made in this moment isn't what was meant
+    stops = f" You get back {size(room.disk)}." * (room.disk >= 2**10) + " Something is running in it, and stops." * bool(commands(room.name, only_look=True))
+    print(f"{question} {tidy(room.about.get('cwd') or room.name)}  ({room.name.replace('-old-', '-')})?\n{GOES}{stops}", file=sys.stderr)
+    print("Go ahead? [y/N] ", end="", file=sys.stderr, flush=True)
+    answer = os.read(0, 1024)   # up to Enter, or Ctrl-D, which is no answer whatever was typed before it
+    if not answer.endswith(b"\n"):
+        print(file=sys.stderr)
+    if answer.strip(b" \n").lower() not in (b"y", b"yes") or not answer.endswith(b"\n"):
+        raise Failure("nothing was changed.")
+    env["CATHOUSE_EXPECT"] = room.uuid   # it may have been replaced while the question was open
+    if now := meant(typed):
+        expected(now)
+    return True
+
+
+def refresh(typed, told=False):
     """The old container stays until the new one runs."""
     name = find(typed).name
     old = name.replace("cathouse-", "cathouse-old-")
@@ -1244,7 +1326,7 @@ def refresh(typed):
                 raise Failure(f"there's no session for {typed}. See them with:  cathouse lineup")
             expected(room)
             cwd, was_running = folder_of(room), room.running
-            if commands(name):
+            if commands(name) and not told:
                 note("this stops what was running in it")
             halt(room)
             incus("rename", name, old)
@@ -1269,7 +1351,7 @@ def refresh(typed):
 
 
 def lineup():
-    table = [("SESSION", "STATE", "MEMORY", "DEV SERVERS", "PROJECT")]
+    table = [("SESSION", "STATE", "MEMORY", "DISK", "DEV SERVERS", "PROJECT")]
     for room in rooms():
         cwd = room.about.get("cwd", "-")
         if cwd.startswith(T3_HOME + "/worktrees/"):
@@ -1278,12 +1360,14 @@ def lineup():
             cwd = short(about["url"]) + (f" (settled, kept for {about['kept']})" if about.get("kept") else "")
         servers = [f"localhost:{note.read_text().strip()}" for note in sorted((RUN / "ports").glob(room.name + "-*.at"))] if room.running else []
         table.append((room.name, room.status + (", kept on" if room.about.get("keep") == "true" else ""),
-                      f"{room.memory // 2**20}MiB" if room.memory else "-", " ".join(servers) or "-", tidy(cwd)))
+                      f"{room.memory // 2**20}MiB" if room.memory else "-", size(room.disk), " ".join(servers) or "-", tidy(cwd)))
     for path in CLONES.glob("*.json"):   # what's left of deleted chats
         about = clone_at(f"{SCRATCH}/{path.stem}")
         if about and about.get("kept") and not look(name_of(about["thread"])):
-            table.append(("-", "no container", "-", "-", f"{tidy(f'{SCRATCH}/{path.stem}')} (kept for {about['kept']})"))
+            table.append(("-", "no container", "-", "-", "-", f"{tidy(f'{SCRATCH}/{path.stem}')} (kept for {about['kept']})"))
     columns(table)
+    if full := crowded(len(table) > 1):
+        print("\n" + full, file=sys.stderr)   # not for what reads the table
 
 
 def columns(table):
@@ -1354,9 +1438,27 @@ def stopped(received, _):
     sys.exit(128 + received)
 
 
+def explain(command):
+    """What the menu says about one command."""
+    entries = re.split(r"\n(?=  \w|<)", __doc__)[1:-1]   # one can go on over several lines
+    named = ((entry, re.match(r"  (\w+(?: \w+(?=,))?)(?:,\s+(\w+))?", entry)) for entry in entries)
+    lines = [entry for entry, match in named if command in (match[1].split()[0], match[2])]
+    if not lines:
+        raise Usage(f"there's no command called {command}. See them all with:  cathouse help")
+    print("\n".join(lines + ["<session> is" + __doc__.rpartition("<session> is")[2]] * ("<session>" in lines[0])))
+
+
+ALONE = "ls lineup ui frontdesk clean housekeeping version --version".split()   # these take nothing
+
+
 def main(args):
     command, rest = (args or [""])[0], args[1:]
     at = lambda i: rest[i] if len(rest) > i else ""
+    # Asking how something works never does it. What follows a folder belongs to the command that runs there.
+    if command not in ("", "-h", "--help") and {"-h", "--help"} & set(rest[:dict(run=1, entertain=1, exec=2).get(command, len(rest))]):
+        return explain(command.lstrip("-"))
+    if command in ALONE and rest or command in ("update", "touchup") and rest not in ([], ["--auto"]):
+        raise Usage(f"{command} stands on its own.")
     if command in ("update", "touchup"):
         before = BIN.parent / "previous/bin/cathouse-update"   # while one isn't finished, as the new one may not work
         os.execv(before if before.exists() else BIN / "cathouse-update", ["cathouse-update", *rest])
@@ -1375,7 +1477,7 @@ def main(args):
     if command in ("ui", "frontdesk"):
         os.execv(BIN / "cathouse-ui", ["cathouse-ui", "open"])
     if command in ("help", "-h", "--help"):
-        return print(__doc__)
+        return explain(at(0)) if at(0) and command == "help" else print(__doc__)
     if command == "":
         print(__doc__, file=sys.stderr)
         sys.exit(2)
@@ -1452,10 +1554,16 @@ def main(args):
     elif command in ("stop", "lightsout"):
         with session(at(0)) as room:
             halt(room)
-    elif command in ("fresh", "freshenup"):
-        print(refresh(at(0)).name)
-    elif command in ("rm", "checkout"):
-        with session(at(0), ends=True) as room:
+    elif command in ("fresh", "freshenup", "rm", "checkout"):
+        yes = [word for word in rest if word in ("-y", "--yes")]
+        rest = [word for word in rest if word not in yes]
+        if len(rest) > 1:
+            raise Usage("one session at a time.")
+        again = command in ("fresh", "freshenup")
+        told = not yes and sure(at(0), "Get a fresh container for" if again else "Remove the container of")
+        if again:
+            return print(refresh(at(0), told).name)
+        with session(at(0), ends=not told) as room:
             forget(room)
     elif command in ("clean", "housekeeping"):
         clean()

@@ -235,12 +235,12 @@ def place(cwd):
 
 
 def sessions():
-    rows = run("incus", "list", "^" + SESSION + "$", "-c", "n,s,m,user.cathouse.cwd,user.cathouse.keep,volatile.uuid", "-f", "csv")
+    rows = run("incus", "list", "^" + SESSION + "$", "-c", "n,s,m,D,user.cathouse.cwd,user.cathouse.keep,volatile.uuid", "-f", "csv")
     if rows is None:
         return None
-    return [dict(place(cwd), name=n, state=state.lower(), memory=mem,
+    return [dict(place(cwd), name=n, state=state.lower(), memory=mem, disk=disk,
                  keep=keep == "true", id=uuid)
-            for n, state, mem, cwd, keep, uuid in csv.reader(rows.splitlines())
+            for n, state, mem, disk, cwd, keep, uuid in csv.reader(rows.splitlines())
             if re.fullmatch(SESSION, n) and Path(cwd).parent != LOGIN_DIR]
 
 
