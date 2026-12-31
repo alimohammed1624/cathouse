@@ -45,7 +45,8 @@ button{display:inline-flex;justify-content:center;align-items:center;gap:7px;fon
 button:hover:not(:disabled),nav a:hover,.icon:hover{background:var(--wash);color:var(--accent)}
 button:disabled{opacity:.6;cursor:wait}
 :focus-visible{outline:3px solid var(--accent);outline-offset:3px}
-button.solid{color:var(--card);background:var(--accent);border-color:transparent}
+a.button{display:inline-flex;align-items:center;min-height:41px;padding:8px 13px;border-radius:9px;font-size:14px;font-weight:600;text-decoration:none}
+button.solid,a.solid{color:var(--card);background:var(--accent);border-color:transparent}
 button.solid:hover:not(:disabled){background:var(--ink);color:var(--card)}
 .icon{width:40px;padding:0}
 svg{vertical-align:middle;flex:none}
@@ -324,6 +325,7 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
 <div class="card pad passing">
 <div class="flex split"><span><strong id="githubLabel">Your GitHub login</strong><br><span class="help">From <code>gh</code>. Agents can push, open pull requests and do anything else it allows.</span></span><button role="switch" class="switch" data-passing="github" aria-labelledby="githubLabel" aria-checked="true"><span></span></button></div>
 <div class="flex split"><span><strong id="variablesLabel">Your environment variables</strong><br><span class="help">Whatever your shell has set, such as API tokens, except what only makes sense on this computer.</span></span><button role="switch" class="switch" data-passing="variables" aria-labelledby="variablesLabel" aria-checked="true"><span></span></button></div>
+<div class="flex split"><span><strong id="desktopLabel">A screen for each session</strong><br><span class="help">With Chrome, so agents can see what they build, and you can watch or take over. It only runs once it’s used.</span></span><button role="switch" class="switch" data-passing="desktop" aria-labelledby="desktopLabel" aria-checked="true"><span></span></button></div>
 <p class="help">Every agent can read what’s passed in. A change applies to agents and terminals that start after it.</p>
 </div>
 </section>
@@ -358,6 +360,7 @@ const icons = {
   link:'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',
   drive:'M3 12l3-8h12l3 8v7H3zM3 12h18m-14 3.5h1m3 0h1',
   stop:'M6 6h12v12H6z',start:'M6 4l13 8-13 8z',close:'M6 6l12 12M18 6 6 18',
+  screen:'M3 4h18v12H3zM8 20h8M12 16v4',
   dots:'M5 12h.1m7 0h.1m7 0h.1',trash:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7'
 }
 function icon(id) {
@@ -517,7 +520,7 @@ async function quiet() {
 setInterval(quiet,15000)
 document.addEventListener('visibilitychange',quiet)
 const doing={warmup:'Starting the session…',lightsout:'Stopping the session…',freshenup:'Getting a fresh container…',
-  checkout:'Removing the session…',housekeeping:'Cleaning up…',restart:'Restarting T3 Code…',model:'Saving…',limits:'Saving…'}
+  checkout:'Removing the session…',keyhole:'Turning on its screen…',housekeeping:'Cleaning up…',restart:'Restarting T3 Code…',model:'Saving…',limits:'Saving…'}
 function action(data,message,done,form) {
   return task(doing[data.action]||'Working…',async()=>{
     const result=await api('action',data)
@@ -584,8 +587,8 @@ function renderSessions(rooms,t3) {
     row.querySelector('.where').textContent=!r.chat?r.where:r.where==='T3 Code chat'?r.chat:`${r.chat} · ${r.where}`   // it may say why something was kept
     row.querySelector('.where').title=r.path
     row.querySelector('code').textContent=r.name
-    const state=r.doing&&r.doing!=='idle'?r.doing:r.state
-    row.querySelector('.pill').textContent=state[0].toUpperCase()+state.slice(1)
+    const shown=r.doing&&r.doing!=='idle'?r.doing:r.state
+    row.querySelector('.pill').textContent=shown[0].toUpperCase()+shown.slice(1)
     row.querySelector('.now').textContent=now(r)
     for(const {port,address} of r.servers||[]) {
       const link=document.createElement('a')
@@ -608,8 +611,16 @@ function renderSessions(rooms,t3) {
       (r.doing==='working'?'Its agent is working right now. ':r.doing?'A terminal or agent is open in it. ':'It can’t be told right now whether something is running in it. ')+'Stopping interrupts that. Everything in the container stays.','Stop session',go):on||!full()?go():confirmAction('Start '+r.project+'?',
       'You’re at the running limit, so the longest-idle session will be stopped. That interrupts anything running in it.','Start session',go))
     control('more','More actions',()=>{
-      modal(r.project,`<button id="fresh" class="two">${icon('refresh')}<span>Fresh container<span class="cmd">freshenup</span></span></button>
+      modal(r.project,(state.passing.desktop?`<button id="watch" class="two">${icon('screen')}<span>Watch its screen<span class="cmd">keyhole</span></span></button>`:'')+`<button id="fresh" class="two">${icon('refresh')}<span>Fresh container<span class="cmd">freshenup</span></span></button>
         <button id="remove" class="two warn">${icon('trash')}<span>Remove session<span class="cmd">checkout</span></span></button>`)
+      const watch=()=>action({action:'keyhole',name:r.name,id:r.id},made('The screen is on.'),({link})=>{
+          modal(r.project,`<p>This opens what its agent sees. Choose “Take over” there to use the mouse and keyboard yourself, for example to sign in to a site.</p>
+            <div class="save"><a class="solid button" target="_blank" rel="noreferrer">Open the screen</a></div>`)
+          $('#detail a').href=link
+          $('#detail a').focus()
+        })
+      if(state.passing.desktop) $('#watch').onclick=()=>on||!full()?(dialog.close(),watch()):confirmAction('Start '+r.project+'?',
+        'Its screen needs it running. You’re at the running limit, so the longest-idle session will be stopped. That interrupts anything running in it.','Start session',watch)
       for(const fresh of [true,false]) {
         const verb=fresh?'Get a fresh container':'Remove session'
         $(fresh?'#fresh':'#remove').onclick=()=>confirmAction(verb+' for '+r.project+'?',
@@ -784,7 +795,7 @@ for(const form of $$('.provider')) {
 }
 for(const button of document.querySelectorAll('[data-passing]')) button.onclick=()=>{
   const on=button.getAttribute('aria-checked')!=='true', what=button.dataset.passing
-  action({action:'passing',what,on},what==='updates'?(on?'cathouse updates by itself.':'cathouse stays as it is until you update it.'):
+  action({action:'passing',what,on},what==='desktop'?(on?'Sessions have a screen when they next start. If one says it has none, run the cathouse installer again, then give it a fresh container.':'Sessions no longer have a screen when they next start.'):what==='updates'?(on?'cathouse updates by itself.':'cathouse stays as it is until you update it.'):
     `New agents ${on?'get':'don’t get'} your ${what==='github'?'GitHub login':'variables'}.`)
 }
 const limits=$('#limitForm')

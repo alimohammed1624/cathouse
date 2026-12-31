@@ -207,6 +207,28 @@ PATH=$W/slowgh:$PATH $C run "$W/plain" sh -c 'sleep 2; echo finished' </dev/null
 check "nor stops one that takes long to begin" "$(CATHOUSE_WAS=running $C stop "$W/plain" 2>&1)" "cathouse: that session started working in the meantime. Check it, then try again."
 wait; check "which finishes too" "$(cat "$W/finished")" "finished"
 $C overnight "$W/plain"; check "but not for one that's kept on" "$(about plain '"\(.keptOn) \(.stopsInSeconds)"')" "true null"; $C overnight "$W/plain" off
+mkdir -p "$W/page"; echo '<meta charset=utf-8><title>Little shop</title><form><input name=who autofocus></form>' >"$W/page/index.html"
+D1=$($C run "$W/page" sh -c '(setsid python3 -m http.server 3100 >/tmp/served 2>&1 &); sleep 1; desktop open http://localhost:3100/; for i in $(seq 40); do desktop windows | grep -q shop && break; sleep .5; done; sleep 3
+  desktop windows; desktop click 60 106; desktop type "Zoë in 東京"; desktop key Return; sleep 2; grep -o "who=[^ ]*" /tmp/served; file=$(desktop look); head -c 8 "$file" | od -An -c | tr -d " \n"; echo; desktop start' </dev/null 2>&1)
+check "an agent opens a page on its own screen" "$D1" "Little shop - Google Chrome"
+check "and types into it, in any alphabet" "$D1" "who=Zo%C3%AB+in+%E6%9D%B1%E4%BA%AC"
+check "and gets a picture of it" "$D1" '211PNG'
+check "and Chrome keeps its own sandbox" "$($C run "$W/page" sh -c 'pgrep -fc "[n]o-sandbox"' </dev/null)" "0"
+D2=$($C screen "$W/page" 2>&1); u=$(grep -o 'http://localhost:[0-9]*' <<<"$D2"); v=$(grep -o 'away:  localhost:[0-9]*' <<<"$D2" | grep -o '[0-9]*$')
+check "its user can watch it" "$(curl -s -m 5 "$u/" | grep -c '<title>Screen') $(curl -s -m 5 -o /dev/null -w '%{http_code}' "$u/core/rfb.js")" "1 200"
+check "and the agent is told how, without the password" "$D1" "with:  cathouse screen $($C name "folder:$W/page")"
+check "and none of it is kept" "$(grep -c "$(grep -o '#.*' <<<"$D2" | head -1)" <<<"$D1")" "0"
+check "or with a VNC app" "$(exec 3<>"/dev/tcp/127.0.0.1/$v" && head -c 11 <&3)" "RFB 003.008"
+check "lineup says which one is the screen" "$($C lineup | grep "/page$")" "${u#http://} (screen)"
+D3=$($C keyhole "$W/plain" 2>&1); check "each session has its own" "$([ "$(grep -o 'http://.*' <<<"$D3")" != "$(grep -o 'http://.*' <<<"$D2")" ] && echo another) $(curl -s -m 5 "$(grep -o 'http://localhost:[0-9]*' <<<"$D3")/name")" "another $p"
+check "and none when that's switched off" "$(CATHOUSE_DESKTOP=off $C run "$W/plain" sh -c 'command -v desktop || echo no-screen' </dev/null; CATHOUSE_DESKTOP=off $C screen "$W/plain" 2>&1)" "no-screen
+cathouse: screens are switched off"
+check "and one that was on goes off then" "$(CATHOUSE_DESKTOP=off $C run "$W/page" bash -c 'pgrep -c Xvnc; command -v desktop || echo no command' </dev/null)" "0
+no command"
+check "says when a server is in the way of the screen" "$($C run "$W/page" sh -c '(setsid python3 -m http.server 5801 >/dev/null 2>&1 &); sleep 1; desktop start' </dev/null 2>&1; $C lineup | grep "/page$")" "uses port 5801"
+$C stop "$W/page"; $C run "$W/page" sudo rm /usr/bin/Xvnc </dev/null
+check "a session from before there were screens says so" "$($C screen "$W/page" 2>&1)" "Give it a fresh container:  cathouse freshenup"
+"$C" rm "$W/page"
 check "lineup says what's kept on" "$($C overnight "$W/plain"; $C lineup | grep "/plain$"; $C overnight "$W/plain" off)" "running, kept on"
 check "says when setup didn't finish" "$(CATHOUSE_BASE=cathouse-base/nothing PATH=$W/half:$PATH; mkdir -p "$W/half" "$W/never"; printf '#!/bin/sh\ncase "$*" in "snapshot list cathouse-base"*) exit 0 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/half/incus"; chmod +x "$W/half/incus"; CATHOUSE_BASE=$CATHOUSE_BASE PATH=$PATH $C run "$W/never" true </dev/null 2>&1)" "setup didn't finish"
 check "won't share this computer's system folders" "$(for d in /etc /var /usr/bin /boot; do $C run $d true </dev/null 2>&1; done | grep -c "can't be shared")" "4"
@@ -481,7 +503,7 @@ check "archiving a chat can still be undone" "$before $(both)" "RUNNING,RUNNING 
 mark deleted_at "$T2"
 printf '#!/bin/sh\ncase "$1" in delete) echo no >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/bin/incus"
 check "a cleanup that fails says so" "$(PATH=$W/bin:$PATH CATHOUSE_ARCHIVE_GRACE=0 "$C" clean 2>&1; echo "exit=$?")" "exit=1"
-CATHOUSE_ARCHIVE_GRACE=0 "$C" clean >/dev/null 2>&1
+for _ in 1 2 3; do CATHOUSE_ARCHIVE_GRACE=0 "$C" clean >/dev/null 2>&1; [ "$(both)" = , ] && break; sleep 3; done   # the one that runs every minute may be busy with it
 check "then archived and deleted chats' containers go" "[$(both)]" "[,]"
 check "but never their files" "$(ls -d "$(tree "arc$X")" "$(tree "del$X")" | wc -l)" "2"
 T1= T2=
@@ -495,7 +517,7 @@ mkdir "$W/cut"; f=$($C name "folder:$W/cut"); real=$(command -v incus)
 printf '#!/bin/sh\n%s "$@"; s=$?; case "$1" in copy) kill -9 $PPID ;; esac; exit $s\n' "$real" >"$W/bin/incus"
 PATH=$W/bin:$PATH $C warmup "$W/cut" >/dev/null 2>&1; left=$(incus list "^$f\$" -c s -f csv </dev/null)
 $C warmup "$W/cut" >/dev/null 2>&1
-check "one that was killed while being made is made again, with its limits" "$left $(incus config device get "$f" root size </dev/null) $(incus config device get "$f" t3 listen </dev/null)" "STOPPED 10GiB tcp:127.0.0.1:3780"
+check "one that was killed while being made is made again, with its limits" "$left $(incus config device get "$f" root size </dev/null) $(incus config device get "$f" t3 listen </dev/null)" "STOPPED $([ "$(incus config get cathouse-base user.cathouse.desktop </dev/null)" = 1 ] && echo 11520MiB || echo 10GiB) tcp:127.0.0.1:3780"
 "$C" rm "$W/cut"
 printf '#!/bin/sh\ncase "$1" in start) sleep 20 ;; esac\nexec %s "$@"\n' "$real" >"$W/bin/incus"
 PATH=$W/bin:$PATH timeout 8 $C warmup "$W/cut" >/dev/null 2>&1; sleep 1

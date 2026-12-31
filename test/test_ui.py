@@ -186,7 +186,7 @@ esac
     def test_what_sessions_do(self):
         cli = self.app / "bin/cathouse"   # stands in for the command line, and says how it was called
         about = dict(session="cathouse-123456789abc", id="uuid-1", doing="idle", idleSeconds=5, stopsInSeconds=60, removedInSeconds=None, settled=None, agents=["claude"],
-                     chat="<b>Fix it</b>", servers=[dict(port=3000, address="http://localhost:3001")])
+                     chat="<b>Fix it</b>", servers=[dict(port=3000, address="http://localhost:3001")], screen=False)
         stub = "#!/bin/sh\n" + 'echo "$* was=$CATHOUSE_WAS" >>"$HOME/asked"\n' + 'case "$1" in ls) cat "$HOME/about" ;; *) cat "$HOME/refuses" >&2 && exit 1; exit 0 ;; esac\n'
         cli.write_text(stub)
         (self.folder / "about").write_text(json.dumps([about]))
@@ -226,9 +226,9 @@ esac
         self.assertEqual(saved(), ["ANTHROPIC_AUTH_TOKEN=none"])
 
     def test_passing(self):
-        self.assertEqual(self.status()["passing"], {"github": True, "variables": True, "updates": True})
+        self.assertEqual(self.status()["passing"], {"github": True, "variables": True, "updates": True, "desktop": True})
         self.send(action="passing", what="github", on=False)
-        self.assertEqual(self.status()["passing"], {"github": False, "variables": True, "updates": True})
+        self.assertEqual(self.status()["passing"], {"github": False, "variables": True, "updates": True, "desktop": True})
         self.send(400, action="passing", what="PATH", on=False)
         self.send(400, action="passing", what="github", on="no")
 

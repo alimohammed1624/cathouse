@@ -4,6 +4,7 @@
   start,   warmup <folder>                 create or start one, without running anything in it
   run,     entertain <folder> [command...] run an agent or any command on a folder, in the folder's own container
   shell,   visit <session>                 open a shell inside it
+  screen,  keyhole <session>               watch what an agent does on its screen, and take over if you like
   keep,    overnight <session> [off]       keep it running even when idle
   stop,    lightsout <session>             stop it
   fresh,   freshenup <session> [--yes]     same session, fresh container. Asks first, unless you say --yes
@@ -92,7 +93,7 @@ def load_settings():
     elif any(saved.get(key) for key in codex):
         env.pop(codex[1], None)
     for key, value in saved.items():
-        if not key.startswith("CATHOUSE_") or not env.get(key) or key.startswith("CATHOUSE_PASS_") and env.get("T3CODE_THREAD_ID"):   # its server may have started before a change
+        if not key.startswith("CATHOUSE_") or not env.get(key) or (key.startswith("CATHOUSE_PASS_") or key == "CATHOUSE_DESKTOP") and env.get("T3CODE_THREAD_ID"):   # its server may have started before a change
             env[key] = value
     for key in ("ANTHROPIC_BASE_URL", "CATHOUSE_CODEX_URL"):   # some proxies print 0.0.0.0 as their address
         if env.get(key):
@@ -419,6 +420,8 @@ def mounts_for(room, scope, profile):
     """What's shared: device, folder or file here, path in the container, whether it's read-only."""
     result = [("work", scope, scope, False), ("gitcli", BIN.parent / "shell/git", "/usr/local/bin/git", True),
               ("gitrules", BIN.parent / "shell/rules.md", RULES[profile], True)]   # an older version that comes back after an update removes what's called git..., and would fail on any other name
+    if switched("CATHOUSE_DESKTOP"):
+        result += [("gitdesktop", BIN.parent / "shell/desktop", "/usr/local/bin/desktop", True), ("gitscreen", BIN.parent / "shell/screen.html", "/usr/local/share/cathouse/screen.html", True)]
     # A worktree's repository is elsewhere, and Git needs that too.
     seen = [scope]
     for place in worktrees_in(scope):
@@ -496,6 +499,8 @@ def own_home(room):
         inside(room.name, 'owner=$1; shift; for p; do mountpoint -q "$p" || [ "$(stat -c %u "$p")" != 0 ] || chown "$owner" "$p"; done', f"{UID}:{GID}", *sorted(above))
         files = sorted(device["path"] for device in room.devices.values() if device["type"] == "disk" and os.path.isfile(device.get("source", "")))
         inside(room.name, 'under=$(mktemp -d) && mount --bind / "$under" || exit; for p; do [ ! -f "$under$p" ] || [ -s "$under$p" ] || chmod 644 "$under$p"; done; umount "$under"; rmdir "$under"', *files)
+        if "gitdesktop" not in room.devices:   # screens were switched off, which leaves an empty file
+            inside(room.name, "systemctl stop cathouse-screen.service 2>/dev/null; for f in /usr/local/bin/desktop /usr/local/share/cathouse/screen.html; do [ -s $f ] || rm -f $f; done")
         flag.unlink(missing_ok=True)
 
 
@@ -1026,7 +1031,10 @@ def start(thread, path, profile=None, fresh=False, is_chat=None):
                 room = look(name)
                 if not room:
                     raise Failure("Incus lost the container it just made. Try again.")
-                incus("config", "device", "override", name, "root", "size=" + (env.get("CATHOUSE_DISK") or "10GiB"))
+                limit = env.get("CATHOUSE_DISK") or "10GiB"
+                if re.fullmatch(r"[0-9]{1,9}GiB", limit) and incus("config", "get", BASE.partition("/")[0], "user.cathouse.desktop").strip() == "1":
+                    limit = f"{int(limit[:-3]) * 1024 + 1280}MiB"   # what's shared counts too, and Chrome shouldn't take that from a session
+                incus("config", "device", "override", name, "root", "size=" + limit)
                 if os.path.exists(DB):
                     room.attach("t3", "proxy", bind="instance", listen=f"tcp:127.0.0.1:{T3_PORT}", connect=f"tcp:127.0.0.1:{T3_PORT}")
             was = room.about.get("profile") or "plan"
@@ -1069,8 +1077,9 @@ def start(thread, path, profile=None, fresh=False, is_chat=None):
                 with locked("start.lock"):
                     alone(room, scope)
                     make_room(name)
-                    with contextlib.suppress(OSError):
-                        (RUN / name / "ports").unlink()   # the addresses from last time
+                    for left in ("ports", "screen"):   # the addresses and password from last time
+                        with contextlib.suppress(OSError):
+                            (RUN / name / left).unlink()
                     boot(room)
         except BaseException as error:
             if made:   # only ever undoes what this run made
@@ -1400,6 +1409,14 @@ def refresh(typed, told=False):
     return new
 
 
+SCREEN, VNC = 5801, 5901   # what shell/desktop listens on: a page to watch the screen, and the screen itself for a VNC app
+
+
+def has_screen(room):
+    """Whether those two are its screen now, and not a server of its own."""
+    return room.running and (RUN / room.name / "screen").exists()
+
+
 def addresses(name):
     """The ports that a session's servers have on this computer."""
     found = {}
@@ -1448,13 +1465,44 @@ def as_json():
     found, running, unknown = [], everything(), []
     for room in rooms():
         mine = running.get(room.name, [])
-        about, kept = doing(room, mine, unknown), room.about.get("keep") == "true"
+        about, kept, on = doing(room, mine, unknown), room.about.get("keep") == "true", has_screen(room)
         stops = about["now"] == "idle" and not kept and not about["settled"]
         found.append(dict(session=room.name, id=room.uuid, folder=room.about.get("cwd", ""), chat=about["title"], state=room.status, doing=about["now"], idleSeconds=about["idle"],
                           stopsInSeconds=max(0, IDLE - about["idle"]) if stops else None, removedInSeconds=about["going"], settled=about["settled"], keptOn=kept, memoryBytes=room.memory, diskBytes=room.disk,
                           agents=sorted({name for args in mine if (name := started(args)) in AGENTS}) if room.running else [],
-                          servers=[dict(port=port, address=f"http://localhost:{here}") for port, here in addresses(room.name).items()] if room.running else []))
+                          servers=[dict(port=port, address=f"http://localhost:{here}") for port, here in addresses(room.name).items() if not (on and port in (SCREEN, VNC))] if room.running else [],
+                          screen=on and SCREEN in addresses(room.name)))
     print(json.dumps(found, indent=2))
+
+
+def screen(typed):
+    """Turns a session's screen on, if it isn't, and says where to watch it."""
+    if not switched("CATHOUSE_DESKTOP"):
+        raise Failure("screens are switched off. Turn them on in  cathouse frontdesk")
+    room = find(typed)
+    expected(room)
+    room = start(room.thread, folder_of(room), is_chat=room.about.get("chat") == "true")
+    try:
+        incus("exec", room.name, "--env", "HOME=" + HOME, "--", "setpriv", "--reuid", str(UID), "--regid", str(GID), "--init-groups", "/usr/local/bin/desktop", "start", timeout=60)
+        with open(os.open(RUN / room.name / "screen", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as file:   # it's written in there, and could be a link to another session's
+            word = json.loads(file.read(200))["password"]
+    except (IncusError, OSError, ValueError, KeyError, TypeError) as error:
+        why = re.search(r"^desktop: (.+)", str(error), re.M)
+        if "has no screen in it" in str(error):
+            base = BASE.partition("/")[0]
+            if incus("config", "get", base, "user.cathouse.desktop").strip() != "1":
+                raise Failure("screens aren't added yet. Run the cathouse installer again to add them.")
+            raise Failure(f"this session was made before cathouse had screens. Give it a fresh container:  cathouse freshenup {room.name}")
+        raise Failure("couldn't turn on its screen" + (f": {why[1]}" if why else ""))
+    if not isinstance(word, str) or not re.fullmatch(r"[A-Za-z0-9]{8}", word):   # anything in there could have written it
+        raise Failure("couldn't turn on its screen")
+    for _ in range(60):
+        if {SCREEN, VNC} <= (here := addresses(room.name)).keys() and answers("127.0.0.1", here[SCREEN]):   # it has an address a moment before it answers
+            break
+        time.sleep(0.25)
+    else:
+        raise Failure("its screen is on, but can't be reached from this computer. See if everything runs with:  cathouse mood")
+    return f"http://localhost:{here[SCREEN]}/#{word}", here[VNC], word
 
 
 def lineup():
@@ -1466,7 +1514,8 @@ def lineup():
             cwd = re.sub(r"-[0-9a-f]{16}$", "", cwd[len(T3_HOME + "/worktrees/"):])
         elif about := clone_at(cwd):
             cwd = short(about["url"]) + (f" (settled, kept for {about['kept']})" if about.get("kept") else "")
-        servers = [f"localhost:{here}" for here in addresses(room.name).values()] if room.running else []
+        on = has_screen(room)
+        servers = [f"localhost:{here}" + " (screen)" * (on and port == SCREEN) for port, here in addresses(room.name).items() if not (on and port == VNC)] if room.running else []
         about_it = doing(room, running.get(room.name, []), unknown)
         now = about_it["now"] if about_it["idle"] is None else f"idle {about_it['idle'] // 60}m" if about_it["idle"] >= 60 else "idle <1m"
         now = ", ".join(filter(None, (now, about_it["over"])))
@@ -1711,6 +1760,10 @@ def examine(public):
             yield up, "Network", "is up" if up else "doesn't work, so sessions can't reach anything" if there else "is missing, so sessions can't start", "sudo systemctl restart incus" if there else AGAIN
         except (IncusError, OSError, ValueError, KeyError):
             yield False, "Network", "can't be checked", AGAIN
+        if made and switched("CATHOUSE_DESKTOP"):
+            with contextlib.suppress(IncusError):
+                there = incus("config", "get", BASE.partition("/")[0], "user.cathouse.desktop").strip() == "1"
+                yield True if there else None, "Screens for sessions", "are ready" if there else "aren't added yet. They were off, Chrome couldn't be downloaded, or storage was short", "To add them, run the installer again"
         if (pool := storage()) and pool[2]:
             part = pool[1] / pool[2]
             yield part < 0.8 or (None if part < 0.95 else False), "Storage", f"{size(pool[1])} of {size(pool[2])} is used", "See which session uses most, and how to make room, with  cathouse lineup"
@@ -1926,7 +1979,7 @@ def main(args):
         if at(0) not in ("", "status", "start", "stop", "enable", "disable") or len(rest) > 1:
             raise Usage("that's  cathouse services  followed by start, stop, enable or disable, or by nothing to see how they're doing.")
         return services(at(0))
-    known = "run entertain ls lineup start warmup shell visit keep overnight stop lightsout fresh freshenup rm checkout clean housekeeping exec".split()
+    known = "run entertain ls lineup start warmup shell visit screen keyhole keep overnight stop lightsout fresh freshenup rm checkout clean housekeeping exec".split()
     if command not in known:
         print(f"cathouse: there's no command called {command}. Here's the menu:\n" + __doc__.split("\n", 1)[1], file=sys.stderr)
         sys.exit(2)
@@ -1964,6 +2017,9 @@ def main(args):
     elif command in ("shell", "visit"):
         room = find(at(0))
         run_in(room.thread, folder_of(room), "/bin/bash")
+    elif command in ("screen", "keyhole"):
+        link, port, word = screen(at(0))
+        print(f"Watch it, and take over if you like:  {link}\nOr with a VNC app, which can control it right away:  localhost:{port}  password {word}")
     elif command in ("keep", "overnight"):
         if at(1) not in ("", "on", "off"):
             raise Usage("that's either on or off.")
