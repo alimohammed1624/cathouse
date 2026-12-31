@@ -1,16 +1,34 @@
 #!/bin/sh
 # The cathouse command on a Mac. Passes everything to the Linux side, which runs in a Docker container called cathouse.
 PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.docker/bin"; export DOCKER_CLI_HINTS=false
+# Asking how something works never does it, so it mustn't reach the update below.
+help=; n=0
+for word; do
+  case $word in -h|--help) [ $n = 0 ] || case $1 in -h|--help) ;; *) set -- help "${1#--}" ;; esac; help=1; break ;; help) [ $n != 0 ] || { help=1; case ${2:-} in -h|--help) set -- help help ;; esac; break; } ;; esac
+  n=$((n + 1)); case $1:$n in run:2|entertain:2|exec:3) break ;; esac   # what follows is for the command that runs there
+done
+case ${1:-}:$# in update:1|touchup:1|ui:1|frontdesk:1) ;; update:*|touchup:*|ui:*|frontdesk:*)
+  [ "${2:-}:$#" = --auto:2 ] && case $1 in update|touchup) true ;; *) false ;; esac || { echo "cathouse: $1 stands on its own." >&2; exit 2; } ;;
+esac
 state=$(docker inspect -f '{{.State.Running}}' cathouse 2>/dev/null) || {
   docker info >/dev/null 2>&1 && echo "cathouse: not set up yet. Run the installer." >&2 || echo "cathouse: Docker isn't running. Start it and try again." >&2
   exit 1
 }
 case " $* " in *" touchup --auto "*) [ "$state" = true ] || exit 0 ;; esac   # somebody stopped it
+if [ -n "$help" ] && [ "$state" != true ]; then   # and it doesn't start anything either
+  menu=$(docker cp "cathouse:/home/$(id -un)/.local/share/cathouse/bin/cathouse" - 2>/dev/null | tar -xOf - 2>/dev/null) && [ -n "$menu" ] || { echo "cathouse: couldn't read the menu while it's off. Turn it on with:  cathouse turnon" >&2; exit 1; }
+  printf '%s\n' "$menu" | sed -n '2,/"""$/p' | sed 's/"""//' |
+    awk -v c="$([ "$1" != help ] || echo "${2:-}")" '/^  [a-z]/ {n = substr($0, 3, 40); sub(/[<[].*/, "", n); split(n, w, ","); split(w[1], first, " "); split(w[2], second, " "); on = c == "" || first[1] == c || second[1] == c}
+      c == "" || /^  / && on {print; found = 1} END {exit c != "" && !found}' || { echo "cathouse: there's no command called $2. See them all with:  cathouse help" >&2; exit 2; }; exit
+fi
 [ "$state" = true ] || docker start cathouse >/dev/null || exit 1
 user=$(id -un); run=/run/user/$(id -u); job=/dev/shm/cathouse-$$   # always there, even while the Linux side starts
+# A shell gives what's typed a process group of its own, or without job control the one that it's in itself. What a script runs is in the script's.
+typed() { g=$(ps -o pgid= -p $$ | tr -d ' '); [ "$g" = $$ ] || ps -o args= -p "$g" | grep -E '^-?([^ ]*/)?[a-z]*sh( -[^ ]*)*$' | grep -vq -e ' -c'; }
 case $PWD/ in "$HOME"/*) dir=$PWD ;; *) dir=/ ;; esac   # only the home folder is shared, so elsewhere a relative path can't be found
 case ${1:-} in
   run|entertain|shell|visit|exec) [ -t 0 ] && [ -t 1 ] && opts=-it || opts=-i ;;
+  rm|checkout|fresh|freshenup) [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && typed && opts=-it || { opts=; exec </dev/null; } ;;   # these ask first, if somebody typed this
   *) opts=; exec </dev/null ;;   # these read nothing, and mustn't eat the input of a loop they're in
 esac
 # An agent whose output is saved or piped would wait for this terminal to end. The Linux side can't see that it is one.

@@ -87,7 +87,7 @@ td:first-child,th:first-child{padding-left:26px}
 td:last-child,th:last-child{padding-right:26px;text-align:right}
 td:last-child .flex{justify-content:flex-end;gap:7px}
 td:nth-child(4),th:nth-child(4){text-align:center}
-td:nth-child(3){font:13px var(--mono)}
+td:nth-child(3){font:13px var(--mono)}td:nth-child(3) small{display:block;font-size:12px}
 .project{display:flex;align-items:center;gap:12px}
 .project strong{display:block;font-size:16px;max-width:clamp(120px,14vw,205px);white-space:normal;overflow-wrap:anywhere}
 .project>div{min-width:0}
@@ -200,7 +200,7 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
  td,tr+tr td,td:first-child,td:last-child{border:0;padding:0;display:block}
  td:first-child{grid-column:1/3}.project strong,.where{max-width:none}.project{gap:9px}.project code{font-size:10px}.fob{display:block;width:27px}
  td:nth-child(2){grid-row:2;grid-column:2;justify-self:end}td:nth-child(3){grid-row:2;grid-column:1;color:var(--muted);font-size:12px}
- td:nth-child(3):before{content:"Memory  ·  ";font-family:system-ui}
+ td:nth-child(3):before{content:"Memory  ·  ";font-family:system-ui}td:nth-child(3) small{display:inline;margin-left:8px}
  td:nth-child(4){display:flex;align-items:center;gap:3px;flex-wrap:wrap}
  td:nth-child(4):before{content:"Keep on";font:600 13px system-ui}
  .tools{align-items:start;font-size:12px}.tools .i{margin-top:2px}
@@ -282,7 +282,7 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
 </div>
 <div id="empty"><p>Loading sessions…</p></div>
 <table hidden><caption class="sr">Current agent sessions</caption>
-<thead><tr><th>Project</th><th>State</th><th>Memory</th><th>Keep on</th><th>Actions</th></tr></thead><tbody></tbody></table>
+<thead><tr><th>Project</th><th>State</th><th>Memory, disk</th><th>Keep on</th><th>Actions</th></tr></thead><tbody></tbody></table>
 <div class="flex tools" data-icon="moon"><span><strong>Keep on</strong> <code>overnight</code> keeps a session running when idle. <strong>Stop</strong> <code>lightsout</code> interrupts anything running in it.</span></div>
 </section>
 <aside class="card pad" id="health" aria-labelledby="healthTitle">
@@ -531,6 +531,7 @@ $('#clean').onclick=()=>confirmAction('Run cleanup?',
 const text = s => {const el=document.createElement('i'); el.textContent=s; return el.innerHTML}
 // The folder name is enough, unless two sessions share it.
 const label = r => state.sessions.filter(s=>s.project===r.project).length>1 ? `${r.project} (${r.path}, ${r.name})` : r.project
+const mib = s => {const [,n,unit]=/^([\d.]+)([KMGT])iB$/.exec(s||'')||[]; return n?Math.floor(n*{K:1/1024,M:1,G:1024,T:1048576}[unit]):0}   // what Incus prints
 const names = ids => state.sessions.filter(r=>ids.includes(r.name)).map(label).join(' and ')
 const full = () => state.limits.running!==null && state.sessions.filter(s=>s.state==='running').length>=state.limits.running
 const made = message => ({stopped}) => message+(stopped?.length?` ${names(stopped)} stopped to make room.`:'')
@@ -568,7 +569,9 @@ function renderSessions(rooms,t3) {
     row.querySelector('.where').title=r.path
     row.querySelector('code').textContent=r.name
     row.querySelector('.pill').textContent=r.state[0].toUpperCase()+r.state.slice(1)
-    row.cells[2].textContent=r.memory||'—'
+    row.cells[2].innerHTML='<span></span><small title="What removing it gives back"></small>'
+    row.cells[2].children[0].textContent=r.memory||'—'
+    row.cells[2].children[1].textContent=/[1-9]/.test(r.disk||'')?`${r.disk} disk`:''
     function control(cls,title,click) {
       const btn=row.querySelector('.'+cls)
       btn.setAttribute('aria-label',title+' for '+label(r))
@@ -603,6 +606,7 @@ function renderHealth({sessions,storage,cleanup,t3,release,passing}) {
   }
   const repair='Run the cathouse installer again. It repairs this and keeps your sessions.'
   const gib=n=>Number((n/2**30).toFixed(1))
+  const largest=[...sessions||[]].sort((a,b)=>mib(b.disk)-mib(a.disk))[0]
   $('#metrics').innerHTML=metric('box','Incus',sessions,'Connected','Unavailable')+
     metric('time','Auto cleanup',cleanup,'Active','Inactive')+
     (t3?metric('link','Port forwarding',t3.ports,'Active','Inactive'):'')+
@@ -613,7 +617,7 @@ function renderHealth({sessions,storage,cleanup,t3,release,passing}) {
     [!cleanup,'Idle sessions won’t stop by themselves. '+repair],
     [t3&&!t3.ports,'Dev servers in chats won’t show up in T3 Code. '+repair],
     [sessions&&!storage,'Storage can’t be measured. '+repair],
-    [storage?.total && storage.used/storage.total>.9,'Storage is almost full. Remove unused containers.'],
+    [storage?.total && storage.used/storage.total>=.8,'Storage is filling up. '+(mib(largest?.disk)?`Removing ${text(largest.project)} (${largest.name}) would give back ${largest.disk}. `:'')+'To see what else helps, run <code>cathouse lineup</code> in a terminal.'],
     [t3&&!t3.server,'Restart the T3 Code server to create a link.']
   ]) if(bad) $('#metrics').insertAdjacentHTML('beforeend',`<p class="warn">${hint}</p>`)
   $$('#t3, a[href="#t3"], .t3note').forEach(el=>el.hidden=!t3)

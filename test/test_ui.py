@@ -40,7 +40,7 @@ class FrontDesk(unittest.TestCase):
 echo "$@" >> "$HOME/calls"
 echo '{OLD}' >&2
 case "$1" in
-  list) echo "cathouse-123456789abc,STOPPED,,/project,false,$(cat "$HOME/uuid" 2>/dev/null || echo uuid-1)" ;;
+  list) echo "cathouse-123456789abc,STOPPED,,1.21GiB,/project,false,$(cat "$HOME/uuid" 2>/dev/null || echo uuid-1)" ;;
   --user) echo active ;;
   pair) echo 'http://localhost:3780/pair#example' ;;
   *) exit 1 ;;
@@ -190,7 +190,7 @@ esac
             (f"{self.folder}/a/b/c/d/web", ("web", "~/…/d/web", "~/a/b/c/d/web")),
             (f"{self.folder}/worktrees/shop/fix-0123456789abcdef", ("shop/fix", "T3 Code chat", "T3 Code chat")),
         ):
-            (self.folder / "incus").write_text(f"#!/bin/sh\necho 'cathouse-123456789abc,RUNNING,,{folder},false,u'\n")
+            (self.folder / "incus").write_text(f"#!/bin/sh\necho 'cathouse-123456789abc,RUNNING,,305.79MiB,{folder},false,u'\n")
             room = self.status()["sessions"][0]
             self.assertEqual((room["project"], room["where"], room["path"]), expected)
 

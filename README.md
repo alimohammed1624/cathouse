@@ -178,6 +178,9 @@ second gets the next free one. `cathouse lineup` shows each session's addresses.
 | Project files and agent history | Kept | Kept |
 | Packages, databases and files outside the project | Kept | **Gone** |
 
+`cathouse lineup` shows how much disk each container uses, which is what you get back when you check it out. `checkout` and
+`freshenup` ask first when you type them. Scripts aren't asked, and neither are you with `--yes`.
+
 Containers stop after 30 idle minutes and start again when you next use them. An open terminal, a
 running command, a preview in use or an `overnight` keeps one going. Something left in the background, such as
 `nohup` or `tmux`, doesn't, so use `overnight` for that.
@@ -216,6 +219,8 @@ Updating by itself means trusting whoever publishes the releases with your compu
 - **Limited capacity.** Each container gets up to 2 CPUs, 2 GB of memory and 10 GB of disk. When the
   house is full, the longest-idle one is stopped to make room. Change this with
   `cathouse frontdesk`.
+- **Limited storage.** All containers share one pool of disk, 15 GB unless you chose otherwise. From 80% full, `cathouse lineup` and the
+  front desk say so, and what to remove. `lineup` also gives the command that makes the pool larger, if yours can grow.
 - **They bring your card.** If you're signed in to GitHub with `gh`, agents can push, open pull requests and use `gh` as you.
   They can do anything else that login allows too, such as deleting repositories.
 - **And your variables.** Whatever your shell has set goes along, such as `NPM_TOKEN` or `DATABASE_URL`. What only makes sense
