@@ -1,6 +1,9 @@
-"""Stand-in for Anthropic Messages and OpenAI Responses. 'RUN: cmd' makes the agent run cmd; other text reports what history it was sent."""
+"""Stand-in for Anthropic Messages and OpenAI Responses. 'RUN: cmd' makes the agent run cmd, and 'RULES?' says whether it was told about its container; other text reports what history it was sent."""
 import json, re, socket, sys, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+def told(req):
+    before, rules, after = json.dumps(req).partition("in a cathouse container")
+    return "RULES: " + (("told" if "leave them alone." in after else "told a part") + "".join(", after " + word for word in re.findall(r"CODEWORD-[a-z]+", before)[:1]) if rules else "not told")
 def text(c): return c if isinstance(c, str) else "\n".join(b.get("text", "") for b in c if b.get("type") == "text")
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -39,7 +42,7 @@ class H(BaseHTTPRequestHandler):
                 result = "RESULT: " + (out if isinstance(out, str) else "\n".join(b.get("text", "") for b in out))
             else:
                 users = [m for m in items if m.get("role") == "user"]
-                result = "SEEN: " + ",".join(dict.fromkeys(re.findall(r"CODEWORD-\w+", json.dumps(users))))
+                result = told(req) if "RULES?" in content else "SEEN: " + ",".join(dict.fromkeys(re.findall(r"CODEWORD-\w+", json.dumps(users))))
             item = dict(type="message", id="msg_"+ident, role="assistant", content=[dict(type="output_text", text=result)])
         response = dict(id="resp_"+ident, model=req["model"], output=[item], status="completed")
         events = [dict(type="response.created", response={**response, "output": [], "status": "in_progress"}),
@@ -65,7 +68,7 @@ class H(BaseHTTPRequestHandler):
         elif runs and bash:
             block = {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:20], "name": bash, "input": {"command": runs[-1]} if bash == "shell" else {"command": runs[-1], "description": "Run the test command"}}
         else:
-            seen = re.findall(r"CODEWORD-\w+", json.dumps(msgs)); block = {"type": "text", "text": "SEEN: " + ",".join(dict.fromkeys(seen))}
+            seen = re.findall(r"CODEWORD-\w+", json.dumps(msgs)); block = {"type": "text", "text": told(req) if "RULES?" in text(last) else "SEEN: " + ",".join(dict.fromkeys(seen))}
         stop = "tool_use" if block["type"] == "tool_use" else "end_turn"
         msg = {"id": "msg_" + uuid.uuid4().hex[:20], "type": "message", "role": "assistant", "model": req.get("model", "mock"), "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 5}}
         if not req.get("stream"): return self.out(json.dumps({**msg, "content": [block], "stop_reason": stop}).encode())

@@ -168,7 +168,7 @@ cathouse visit ~/code/my-app
 ```
 
 If an agent starts a dev server, open it in your browser as usual. When two sessions use the same port, the
-second gets the next free one. `cathouse lineup` shows each session's addresses. This covers ports 1024 to
+second gets the next free one. `cathouse lineup` shows each session's addresses, and agents can look theirs up. This covers ports 1024 to
 32767, where dev servers normally are. On a Mac, the addresses run from 3800 to 3849.
 
 ## The morning after
@@ -294,7 +294,7 @@ worktree.
 <br>
 
 - Dev servers show up under the chat that started them. If two chats use the same port, the second
-  gets the next free number, so go by what the app shows rather than what the agent says.
+  gets the next free number. Agents are told to look that up, but if one gets it wrong, go by what the app shows.
 - Each chat needs its own worktree, which is the default. A chat set to use the project's current
   checkout is refused, and so is one in a project that isn't a Git repository.
 - Use the providers the installer sets up. Ones you add yourself can bypass cathouse.
@@ -339,6 +339,8 @@ agent there. Apps connect through small wrappers that send each session's work i
 | `bin/opencode` | Routes T3 Code's requests and events to one OpenCode 2 server per chat. |
 | `bin/agent` | Gives Pi and OpenCode their settings, history and gateway models. |
 | `shell/git` | Git inside containers. Stops one session from unregistering another's worktree. |
+| `shell/rules.md` | What every agent is told about its container: what's kept, which address a dev server has, and when it stops. |
+| `shell/codex-hooks.toml`, `shell/codex-hook` | How Codex gets that, on top of your own instructions. |
 | `shell/codex` | Codex inside containers. Gives it your gateway, however it's started. |
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
 | `bin/cathouse-update` | Installs new releases, and goes back if one doesn't work. |

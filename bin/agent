@@ -149,6 +149,7 @@ def given(*options):
 
 args = sys.argv[1:]
 root = home / agent
+rules = "/AGENTS.md" if not local and os.path.isfile("/AGENTS.md") else None   # what an agent has to know about its container. Pi finds it there by itself.
 if agent == "wait":   # T3 Code's service waits a little for a gateway that starts at the same time. Without it, there are no models for minutes.
     for url in (gateway, env.get("CATHOUSE_CODEX_URL")):
         for _ in range(20 if url else 0):
@@ -216,6 +217,8 @@ if args != ["--version"]:
         if serving or started and not chosen:
             sys.exit("cathouse: your gateway gave no models, and OpenCode would use a free one hosted by someone else instead. "
                      "Check that the gateway is running, and its address and key with  cathouse frontdesk")
+    if rules and isinstance(config.setdefault("instructions", []), list) and rules not in config["instructions"]:
+        config["instructions"].append(rules)
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
     # A shared background service registration would point at another room's loopback.
     if args[:1] != ["serve"] and "--standalone" not in args:

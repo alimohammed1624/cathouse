@@ -5,7 +5,7 @@ T3 Code links a listening port to a chat by reading T3CODE_THREAD_ID from the pr
 port a container listens on, this runs a small forwarder on this computer with that variable set. It uses the same
 port number when it's free, and the next free one otherwise.
 """
-import asyncio, json, os, re, signal, socket, subprocess, sys, time
+import asyncio, json, os, re, signal, socket, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 
 RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "cathouse"
@@ -60,6 +60,22 @@ def free_port(wanted):
         if not any(taken(address, port) for address in addresses()): return port
     raise RuntimeError(f"no free port near {wanted}")
 
+def tell(name, servers, told):
+    """Lets the agent in there know the addresses, as its user may need another port than it does."""
+    text = "".join(f"port {port} is at http://localhost:{here}\n" for port, here in sorted(servers.items())) or "nothing is listening yet\n"
+    try:
+        if told.get(name) == text and stat.S_ISREG(os.lstat(RUN / name / "ports").st_mode): return
+    except OSError: pass   # it's gone
+    new = None
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=RUN / name, prefix=".ports", delete=False) as file:
+            new = file.name; file.write(text); os.fchmod(file.fileno(), 0o644)   # by handle, as the container can swap what has that name
+        os.replace(new, RUN / name / "ports")   # never through a link that somebody left there
+        told[name] = text
+    except OSError:   # the session is just being removed, or somebody made a folder there
+        try: new and os.unlink(new)
+        except OSError: pass
+
 async def forward(port, path, used):
     seen = 0
     def active():   # looking at a preview counts as activity, for as long as it's sending anything
@@ -82,6 +98,7 @@ async def forward(port, path, used):
 def watch():
     sockets = RUN / "ports"; sockets.mkdir(mode=0o700, parents=True, exist_ok=True)
     running = {}   # (container, port) -> forwarder
+    places, up, told = {}, set(), {}   # (container, port) -> port here, the containers that run, and what each was told
     routes = {}    # what each was made for, as a server can come back on another address, or in another container
     for note in sockets.glob("*.at"): note.unlink()   # what `cathouse lineup` shows
     def close(key):
@@ -89,8 +106,9 @@ def watch():
         for end in ("", ".at"): (sockets / f"{key[0]}-{key[1]}{end}").unlink(missing_ok=True)
     while True:
         try:
-            wanted = {}
-            for name, (thread, pid, devices, gateways) in containers().items():
+            wanted, found = {}, containers()
+            up = set(found); told = {name: text for name, text in told.items() if name in up}
+            for name, (thread, pid, devices, gateways) in found.items():
                 ports = {p: a for p, a in listeners(pid).items() if p not in gateways}; wanted.update({(name, port): (thread, address) for port, address in ports.items()})
                 for device in devices:   # left over from an earlier run
                     if re.fullmatch(r"port\d+", device) and (name, int(device[4:])) not in running: incus("config", "device", "remove", name, device)
@@ -104,11 +122,12 @@ def watch():
                 r = incus("config", "device", "add", name, f"port{port}", "proxy", "bind=host", f"listen=unix:{path}", f"connect=tcp:{address}:{port}", f"uid={os.getuid()}", f"gid={os.getgid()}", "mode=0600")
                 if r.returncode: print(f"{name}: port {port}: {r.stderr.strip()}", flush=True); continue
                 here = free_port(port)
-                routes[name, port] = thread, address
+                routes[name, port], places[name, port] = (thread, address), here
                 running[name, port] = subprocess.Popen([__file__, "forward", str(here), path, RUN / name / "used"], env={**os.environ, "T3CODE_THREAD_ID": thread}, start_new_session=True)
                 (sockets / f"{name}-{port}.at").write_text(f"{here}\n")
                 print(f"{name}: port {port} is at http://localhost:{here}", flush=True)
         except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error: print(f"cathouse-ports: {error}", file=sys.stderr, flush=True)
+        for name in up: tell(name, {port: here for (other, port), here in places.items() if other == name and (name, port) in running}, told)
         time.sleep(3)
 
 if sys.argv[1:2] == ["forward"]: asyncio.run(forward(int(sys.argv[2]), sys.argv[3], sys.argv[4]))
