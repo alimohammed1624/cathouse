@@ -1,0 +1,10 @@
+# Codex reads this in a container as /etc/codex/requirements.toml. When a conversation starts or goes on, it adds what an agent has to know about its container.
+# It comes on top of any instructions of yours, wherever those are.
+[hooks]
+managed_dir = "/usr/local/share/cathouse"
+
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "/usr/local/share/cathouse/codex-hook"
+timeout = 10

@@ -400,9 +400,15 @@ def worktrees_in(scope):
             dirs.clear()
 
 
+# Where agents look for what they're told about their container, on top of anything of yours: Claude Code in the first, and Pi in any folder above the project.
+# Codex gets it from a hook, and OpenCode is pointed at it.
+RULES = {"plan": "/etc/claude-code/CLAUDE.md", "api": "/AGENTS.md"}
+
+
 def mounts_for(room, scope, profile):
     """What's shared: device, folder or file here, path in the container, whether it's read-only."""
-    result = [("work", scope, scope, False), ("gitcli", BIN.parent / "shell/git", "/usr/local/bin/git", True)]
+    result = [("work", scope, scope, False), ("gitcli", BIN.parent / "shell/git", "/usr/local/bin/git", True),
+              ("gitrules", BIN.parent / "shell/rules.md", RULES[profile], True)]   # an older version that comes back after an update removes what's called git..., and would fail on any other name
     # A worktree's repository is elsewhere, and Git needs that too.
     seen = [scope]
     for place in worktrees_in(scope):
@@ -434,6 +440,7 @@ def mounts_for(room, scope, profile):
     result.append(("claude", shared("claude"), T3_HOME + "/claude", False))
     if os.access(CODEX, os.X_OK):
         result += [("codex", shared("codex"), T3_HOME + "/codex", False), ("codexcli", BIN.parent / "shell/codex", "/usr/local/bin/codex", True),
+                   ("codexhooks", BIN.parent / "shell/codex-hooks.toml", "/etc/codex/requirements.toml", True), ("codexhook", BIN.parent / "shell/codex-hook", "/usr/local/share/cathouse/codex-hook", True),
                    ("codexpkg", os.path.realpath(CODEX).removesuffix("/bin/codex"), "/usr/local/codex", True)]   # with the helpers beside it
     if os.access(CLAUDE, os.X_OK):
         result.append(("cli", os.path.realpath(CLAUDE), "/usr/local/bin/claude", True))
@@ -471,11 +478,14 @@ def sync_mounts(room, cwd, scope, profile):
 
 
 def own_home(room):
-    """To share a folder inside the home folder, Incus makes the ones above it, as root. Gives those to the agent."""
+    """To share a folder inside the home folder, Incus makes the ones above it, as root. Gives those to the agent.
+    And for a file it makes an empty one that nobody can read. That's under the real one, but would stop Codex once an older version comes back and detaches that."""
     flag = RUN / f"{room.name}.mounted"
     if flag.exists():
         above = {str(parent) for device in room.devices.values() if device["type"] == "disk" for parent in Path(device["path"]).parents if str(parent).startswith(HOME + "/")}
         inside(room.name, 'owner=$1; shift; for p; do mountpoint -q "$p" || [ "$(stat -c %u "$p")" != 0 ] || chown "$owner" "$p"; done', f"{UID}:{GID}", *sorted(above))
+        files = sorted(device["path"] for device in room.devices.values() if device["type"] == "disk" and os.path.isfile(device.get("source", "")))
+        inside(room.name, 'under=$(mktemp -d) && mount --bind / "$under" || exit; for p; do [ ! -f "$under$p" ] || [ -s "$under$p" ] || chmod 644 "$under$p"; done; umount "$under"; rmdir "$under"', *files)
         flag.unlink(missing_ok=True)
 
 
@@ -1023,6 +1033,8 @@ def start(thread, path, profile=None, fresh=False, is_chat=None):
                 with locked("start.lock"):
                     alone(room, scope)
                     make_room(name)
+                    with contextlib.suppress(OSError):
+                        (RUN / name / "ports").unlink()   # the addresses from last time
                     boot(room)
         except BaseException as error:
             if made:   # only ever undoes what this run made

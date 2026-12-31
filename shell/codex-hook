@@ -1,0 +1,17 @@
+#!/usr/bin/python3 -I
+"""Codex runs this when a conversation starts or goes on, and passes what it prints to the model. Once is enough, so not if it's in there already.
+Codex shortens a long conversation now and then. What came before that is still in its file, but not in what the model gets."""
+import json
+from pathlib import Path
+import re
+import sys
+
+RULES = Path("/etc/claude-code/CLAUDE.md").read_text()
+try:
+    about = json.load(sys.stdin)
+    told = Path(about["transcript_path"]).read_text(errors="replace")
+    if about.get("source") != "compact" and json.dumps(RULES, ensure_ascii=False)[1:-1] in re.split(r'"type": ?"compacted"', told)[-1]:
+        sys.exit()
+except (OSError, ValueError, KeyError, TypeError, AttributeError):   # a new one has no file yet
+    pass
+print(json.dumps(dict(hookSpecificOutput=dict(hookEventName="SessionStart", additionalContext=RULES))))

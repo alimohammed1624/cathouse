@@ -138,6 +138,32 @@ $C run "$W/plain" sudo touch /opt/mine </dev/null
 check "or without asking" "$(answer "" "rm --yes '$W/plain'"; $C lineup | grep -c "/plain$")" "0"
 $C run "$W/plain" sh -c 'touch made; head -c 60M /dev/urandom >/var/tmp/big; sync' </dev/null
 check "lineup shows what each one uses" "$($C lineup | grep "/plain$" | grep -cE ' ([6-9][0-9]|1[0-4][0-9])MiB ')" "1"
+for a in "claude -p" "codex exec --skip-git-repo-check -m ${CATHOUSE_TEST_MODEL:-gpt-6.3-astra}" "pi -p --offline" "opencode run"; do
+  [ ! -x "${C%/*}/${a%% *}-real" ] || check "${a%% *} is told about its container" "$($C run "$W/plain" $a 'RULES?' </dev/null 2>&1)" "RULES: told"
+done
+check "and so is an agent in T3 Code" "$(say "$T2" 'RULES?')" "RULES: told"
+for s in left right; do mkdir "$W/$s"; echo "page-$s" >"$W/$s/index.html"
+  $C run "$W/$s" sh -c '(setsid python3 -m http.server 4700 >/dev/null 2>&1 &); for i in $(seq 40); do grep -q "port 4700 is at" /var/lib/cathouse/ports 2>/dev/null && break; sleep .5; done; cat /var/lib/cathouse/ports' </dev/null >"$W/told-$s" 2>/dev/null & done; wait
+check "agents can look up the address that their user needs" "$(for s in left right; do curl -s -m 5 "$(sed -n 's/^port 4700 is at //p' "$W/told-$s")"; done | paste -sd' ')" "page-left page-right"
+$C stop "$W/left"; check "and never see one from before a restart" "$($C run "$W/left" sh -c 'grep -c "port 4700" /var/lib/cathouse/ports 2>/dev/null || echo none' </dev/null 2>/dev/null | tail -1)" "none"
+$C run "$W/left" sudo sh -c 'rm -f /var/lib/cathouse/ports; ln -s '"$W"'/victim /var/lib/cathouse/ports' </dev/null; echo safe >"$W/victim"; sleep 5
+check "a link left there is never followed" "$(cat "$W/victim")" "safe"
+$C run "$W/left" sudo sh -c 'rm /var/lib/cathouse/ports; mkdir /var/lib/cathouse/ports' </dev/null; sleep 10
+check "and a folder there does no harm" "$($C run "$W/left" sh -c 'ls -A /var/lib/cathouse | grep -c "^\.ports"' </dev/null) $($C stop "$W/left"; $C run "$W/left" echo opens </dev/null 2>&1 | tail -1)" "0 opens"
+[ ! -x "${C%/*}/codex-real" ] || { q=$($C name "folder:$W/right"); $C run "$W/right" true </dev/null; incus config device remove "$q" codexhooks </dev/null >/dev/null
+check "Codex works in a session that an older version took back" "$(incus exec "$q" --user "$(id -u)" --env HOME="$HOME" --env CODEX_HOME="$B/codex" -- /usr/local/codex/bin/codex login status </dev/null 2>&1; incus exec "$q" -- stat -c %a /etc/codex/requirements.toml </dev/null)" "644"; }
+"$C" rm "$W/left"; "$C" rm "$W/right"; "$C" start "$W/plain" >/dev/null   # which may have been stopped to make room
+if [ -x "${C%/*}/codex-real" ]; then
+  mv "$B/codex/config.toml" "$W/codex-config" 2>/dev/null; echo '"developer_instructions" = "CODEWORD-mine🐈"' >"$B/codex/config.toml"
+  check "after your own instructions, which stay" "$($C run "$W/plain" codex exec --skip-git-repo-check -m "${CATHOUSE_TEST_MODEL:-gpt-6.3-astra}" 'RULES?' </dev/null 2>&1)" "RULES: told, after CODEWORD-mine"
+  $C run "$W/plain" codex exec --skip-git-repo-check -m "${CATHOUSE_TEST_MODEL:-gpt-6.3-astra}" -c features.hooks=false "Translate this: You're in a cathouse container" </dev/null >/dev/null 2>&1
+  check "and once, in a conversation that goes on" "$($C run "$W/plain" codex exec --skip-git-repo-check -m "${CATHOUSE_TEST_MODEL:-gpt-6.3-astra}" resume --last 'RULES?' </dev/null 2>&1) $(grep -c 'leave them alone' "$(find "$B/codex/sessions" -name '*.jsonl' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2)")" "CODEWORD-mine 1"
+  rm "$B/codex/config.toml"; mv "$W/codex-config" "$B/codex/config.toml" 2>/dev/null
+fi
+if [ -x "${C%/*}/pi-real" ]; then
+  echo CODEWORD-append >"$B/pi/APPEND_SYSTEM.md"
+  check "and Pi's, however it's started" "$($C run "$W/plain" pi 'RULES?' -p --offline </dev/null 2>&1)" "RULES: told, after CODEWORD-append"; rm "$B/pi/APPEND_SYSTEM.md"
+fi
 check "lineup says what's kept on" "$($C overnight "$W/plain"; $C lineup | grep "/plain$"; $C overnight "$W/plain" off)" "running, kept on"
 check "says when setup didn't finish" "$(CATHOUSE_BASE=cathouse-base/nothing PATH=$W/half:$PATH; mkdir -p "$W/half" "$W/never"; printf '#!/bin/sh\ncase "$*" in "snapshot list cathouse-base"*) exit 0 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/half/incus"; chmod +x "$W/half/incus"; CATHOUSE_BASE=$CATHOUSE_BASE PATH=$PATH $C run "$W/never" true </dev/null 2>&1)" "setup didn't finish"
 check "won't share this computer's system folders" "$(for d in /etc /var /usr/bin /boot; do $C run $d true </dev/null 2>&1; done | grep -c "can't be shared")" "4"
