@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Screen · cathouse</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:dark;--paper:#211b20;--card:#2e252b;--ink:#fff2dc;--muted:#ccb7b4;--edge:#504049;--accent:#ffacaa;--green:#98dbb3}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+header{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;padding:8px 14px;background:var(--card);border-bottom:1px solid var(--edge)}
+b{font:italic bold 22px/1 Georgia,serif}#status{color:var(--muted);flex:1;min-width:9em}
+.yours #status{color:var(--green)}
+button,input{font:600 14px system-ui,sans-serif;color:inherit;background:var(--paper);border:1px solid var(--edge);border-radius:9px;padding:8px 13px;min-height:40px}
+button{cursor:pointer}button:hover{color:var(--accent)}:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#screen{flex:1;min-height:0;overflow:hidden}.yours #screen{box-shadow:inset 0 0 0 3px var(--green)}
+form{margin:auto;padding:24px;display:grid;gap:12px;max-width:30em}code{color:var(--accent)}p{margin:0}
+#keys{position:fixed;opacity:0;pointer-events:none;bottom:0;left:0;width:1px;height:1px;font-size:16px}
+</style>
+<header><b>cathouse</b><span id="status" role="status">Connecting…</span>
+<button id="type" hidden>Keyboard</button><button id="take" hidden>Take over</button></header>
+<form hidden><p>This screen needs its password. To open it without one, run this in a terminal:</p><code id="how">cathouse screen &lt;session&gt;</code>
+<label>Password <input id="word" type="password" autocomplete="off" maxlength="8"></label><button>Watch</button></form>
+<div id="screen"></div><input id="keys" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Type on the screen">
+<script type="module">
+const $ = s => document.querySelector(s), say = text => $('#status').textContent = text
+let word = decodeURIComponent(location.hash.slice(1)), rfb, yours = false, tries = 0
+if (word) history.replaceState(null, '', location.pathname)   // keeps it out of a shared picture. The browser's history still has it, but it only works until the screen restarts
+if (word) sessionStorage.word = word
+word ||= sessionStorage.word || ''
+const RFB = (await import('./core/rfb.js').catch(() => say('This page didn’t load completely. Reload it to try again.'))).default
+function show() {
+  if (!yours) rfb.letGo()
+  rfb.viewOnly = !yours
+  document.body.classList.toggle('yours', yours)
+  $('#take').textContent = yours ? 'Hand it back' : 'Take over'
+  $('#type').hidden = !yours || !matchMedia('(pointer:coarse)').matches
+  say(yours ? 'You’re in control. So is the agent, still.' : 'Watching only')
+  if (yours) rfb.focus()
+}
+function ask(text) {
+  $('form').hidden = false; $('#screen').hidden = $('#take').hidden = true
+  say(text); $('#word').value = ''; $('#word').focus()
+  fetch('name').then(r => r.ok ? r.text() : '').then(name => {if (name) $('#how').textContent = 'cathouse screen ' + name}).catch(() => {})
+}
+// The screen gives a letter that its keyboard doesn't have a spare key and presses that at once, before programs have looked at the change, so they'd miss it.
+// So each one goes ahead with Ctrl and Super held, which programs ignore, and is only typed a moment later. Everything else waits its turn.
+function patient(rfb) {
+  const send = rfb.sendKey.bind(rfb), line = [], known = {}, down = new Map(), held = [0xffe3, 0xffeb]
+  let going = false, last = 0, settled = false
+  async function go() {
+    if (going) return
+    for (going = true; line.length; ) {
+      const [keysym, code, press] = line.shift()
+      const letter = keysym > 0x7f && keysym < 0xfe00 || keysym >= 0x1000000
+      if (Date.now() - last > 1000) settled = false   // the agent may have typed in between, and then programs have to look again
+      if (letter && press && !(settled && Date.now() - known[keysym] < 30000)) {   // later, its key may have become another one's
+        for (const key of [...held, keysym]) send(key, null, true)
+        for (const key of [keysym, ...held]) send(key, null, false)
+        await new Promise(done => setTimeout(done, 250))
+        settled = true
+      }
+      last = Date.now()
+      if (letter) known[keysym] = last
+      press ? down.set(code || keysym, keysym) : down.delete(code || keysym)
+      send(keysym, code, press)
+    }
+    going = false
+  }
+  rfb.sendKey = (keysym, code, press) => {for (const way of press === undefined ? [true, false] : [press]) line.push([keysym, code, way]); go()}
+  rfb.letGo = () => {   // or the agent would type with a Shift that's still held
+    line.length = 0
+    for (const [key, keysym] of down) send(keysym, key === keysym ? null : key, false)
+    down.clear()
+  }
+}
+function connect() {
+  if (!word) return ask('Not connected')
+  $('form').hidden = true; $('#screen').hidden = false
+  let refused = false, worked = false
+  rfb = new RFB($('#screen'), location.href.split('#')[0].replace(/^http/, 'ws').replace(/[^/]*$/, 'websockify'), {credentials: {password: word}})
+  patient(rfb)
+  rfb.scaleViewport = true; rfb.viewOnly = true; rfb.background = 'transparent'
+  rfb.addEventListener('connect', () => {worked = true; tries = 0; sessionStorage.word = word; $('#take').hidden = false; show()})
+  rfb.addEventListener('securityfailure', () => refused = true)
+  rfb.addEventListener('credentialsrequired', () => {refused = true; rfb.disconnect()})
+  rfb.addEventListener('disconnect', () => {
+    $('#take').hidden = $('#type').hidden = true; yours = false; document.body.classList.remove('yours')
+    if (refused) {delete sessionStorage.word; word = ''; return ask('That password isn’t the one, or the screen was restarted. Get a new link.')}
+    say(worked || tries < 5 ? 'The screen went away. Trying again…' : 'The screen is off. It comes back when the agent uses it, or with  cathouse screen.')
+    setTimeout(connect, Math.min(1000 * 2 ** tries++, 15000))
+  })
+}
+$('#take').onclick = () => {yours = !yours; show()}
+$('form').onsubmit = e => {e.preventDefault(); word = $('#word').value; connect()}
+$('#type').onclick = () => $('#keys').focus()   // a phone shows its keyboard for a field only
+$('#keys').onkeydown = e => {const key = {Enter: 0xff0d, Backspace: 0xff08, Tab: 0xff09}[e.key]; if (key) {rfb.sendKey(key); e.preventDefault()}}
+for (const event of ['input', 'compositionend']) $('#keys').addEventListener(event, e => {
+  if (e.isComposing) return   // a word that's still being put together, and comes again with each letter
+  for (const c of e.target.value) rfb.sendKey(c.codePointAt() < 256 ? c.codePointAt() : 0x1000000 + c.codePointAt())
+  e.target.value = ''
+})
+addEventListener('hashchange', () => {word = decodeURIComponent(location.hash.slice(1)); if (word) location.reload(sessionStorage.word = word)})
+connect()
+</script>
+</html>

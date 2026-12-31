@@ -10,6 +10,7 @@
 | `cathouse warmup` | `start` | Start a container |
 | `cathouse entertain` | `run` | An agent and a folder, in a room of their own |
 | `cathouse visit` | `shell` | Open a shell inside it |
+| `cathouse keyhole` | `screen` | Watch what an agent does on its screen, and take over |
 | `cathouse overnight` | `keep` | Keep it going, even when idle |
 | `cathouse lightsout` | `stop` | Stop it |
 | `cathouse freshenup` | `fresh` | Same session, fresh container |
@@ -101,6 +102,7 @@ Claude Code or Codex, because the providers don't allow that.
 - If you have T3 Code, runs a second server on port 3780, next to your normal one.
 - Runs a small settings page on port 3781, reachable only from this computer.
 - Asks GitHub for new versions every two hours, and installs them.
+- Downloads Chrome from Google and a few packages from Ubuntu into the container that sessions are copied from, for their screens.
 - Keeps agent history and settings in `~/.t3-cathouse`.
 - Keeps itself in `~/.local/share/cathouse`. If your Codex or Node can't run in the containers, it gets its own
   copies there, up to 700 MB.
@@ -119,6 +121,7 @@ Claude Code or Codex, because the providers don't allow that.
 | `CATHOUSE_POOL=30GiB` | Let containers use more disk in total. Only applies when Incus isn't set up yet. |
 | `CATHOUSE_T3=/path/to/t3` | Use this T3 Code instead of `~/.local/bin/t3`. Not on a Mac. |
 | `CATHOUSE_REF=main` | Install a specific branch, tag or commit |
+| `CATHOUSE_DESKTOP=off` | Leave out the screen and Chrome, which take about 1.2 GB, once for all sessions |
 | `CATHOUSE_FRESH_BASE=1` | Give new sessions up-to-date packages. Upgrading doesn't do that by itself. |
 
 Put them before `sh`, on the right of the pipe. To read the script before running it:
@@ -171,6 +174,22 @@ cathouse visit ~/code/my-app
 If an agent starts a dev server, open it in your browser as usual. When two sessions use the same port, the
 second gets the next free one. `cathouse lineup` shows each session's addresses, and agents can look theirs up. This covers ports 1024 to
 32767, where dev servers normally are. On a Mac, the addresses run from 3800 to 3849.
+
+### A screen of its own
+
+Every session can have a desktop with Chrome, so an agent can click through what it builds. Ask it to "check it in the browser", or to
+"open the app on your screen". It starts when it's first used, and costs nothing until then.
+
+```sh
+cathouse keyhole ~/code/my-app
+```
+
+That prints a link to watch it in your browser, and an address and password for a VNC app, which can control it right away. **Take over** gives you the mouse and keyboard, for
+example to sign in to a site, so you never paste a password into a chat. Sign-ins last as long as the container. In the front desk, it's under
+the **···** of a session.
+
+Sessions made before cathouse had screens need a `cathouse freshenup` first. To do without, switch it off in `cathouse frontdesk`, or
+install with `CATHOUSE_DESKTOP=off`. The next update then takes Chrome out of new sessions too.
 
 ## The morning after
 
@@ -240,6 +259,8 @@ Updating by itself means trusting whoever publishes the releases with your compu
   Switch off either in `cathouse frontdesk`, or with `CATHOUSE_PASS_GITHUB=off` or `CATHOUSE_PASS_ENV=off` in `~/.config/cathouse/env`.
 - **No signatures.** Agents commit with your Git name and email, but your signing keys stay outside. Their commits are unsigned, and
   fail if the repository's own settings require signing.
+- **Look, but knock first.** A session's screen is only reachable from this computer, and needs a password. That's in its link, so your browser's history has it too, but it changes every time
+  it starts. The agent can read it, and see what you do there.
 - **Thin walls.** This keeps agents out of each other's way, but it is **not a security boundary**.
   Every container can read your model key, GitHub login and variables, the project's Git data and the shared agent history. Use
   keys you can revoke.
@@ -353,6 +374,8 @@ agent there. Apps connect through small wrappers that send each session's work i
 | `shell/git` | Git inside containers. Stops one session from unregistering another's worktree. |
 | `shell/rules.md` | What every agent is told about its container: what's kept, which address a dev server has, and when it stops. |
 | `shell/codex-hooks.toml`, `shell/codex-hook` | How Codex gets that, on top of your own instructions. |
+| `shell/desktop` | The `desktop` command inside containers: turns the screen on, and lets an agent look, click and type. |
+| `shell/screen.html` | The page to watch a screen on, and take over. |
 | `shell/codex` | Codex inside containers. Gives it your gateway, however it's started. |
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
 | `bin/cathouse-update` | Installs new releases, and goes back if one doesn't work. |

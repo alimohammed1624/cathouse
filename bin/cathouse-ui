@@ -48,7 +48,7 @@ LIMITS = [
 ]
 COMPUTER = dict(cpus=os.cpu_count(), memory=round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30))
 LIMIT_KEYS = tuple(row[1] for row in LIMITS)
-PASSING = {"github": "CATHOUSE_PASS_GITHUB", "variables": "CATHOUSE_PASS_ENV", "updates": "CATHOUSE_AUTO_UPDATE"}   # all are on unless somebody says otherwise
+PASSING = {"github": "CATHOUSE_PASS_GITHUB", "variables": "CATHOUSE_PASS_ENV", "updates": "CATHOUSE_AUTO_UPDATE", "desktop": "CATHOUSE_DESKTOP"}   # all are on unless somebody says otherwise
 changes = threading.Lock()
 SALT = secrets.token_bytes(32)
 
@@ -253,7 +253,7 @@ def details(rooms):
     for room in rooms:
         about = found.get(room["name"])
         if about and about.get("id") == room["id"]:
-            room.update(doing=about["doing"], idle=about["idleSeconds"], stopsIn=about["stopsInSeconds"], goesIn=about["removedInSeconds"], settled=about["settled"], agents=about["agents"], chat=about["chat"], servers=about["servers"])
+            room.update(doing=about["doing"], idle=about["idleSeconds"], stopsIn=about["stopsInSeconds"], goesIn=about["removedInSeconds"], settled=about["settled"], agents=about["agents"], chat=about["chat"], servers=about["servers"], screen=about["screen"])
     return rooms
 
 
@@ -413,6 +413,12 @@ FAILURES = [
     ("no folder at", "Its project folder was moved or deleted."),
     ("fresh container in the meantime", "It got a fresh container since you opened this page. Check it, then try again."),
     ("storage for containers is full", "The storage for containers is full. Remove sessions you don’t need."),
+    ("screens aren't added yet", "Screens aren’t added yet. Run the cathouse installer again to add them."),
+    ("before cathouse had screens", "It was made before cathouse had screens. Give it a fresh container first."),
+    ("screens are switched off", "Screens are switched off, under Passed in."),
+    ("which the screen needs", "Something in that session uses what its screen needs, such as port 5801. Stop that first."),
+    ("turn on its screen", "Its screen didn’t turn on. A fresh container may fix it."),
+    ("can't be reached from this computer", "Its screen is on, but port forwarding isn’t running. Check Health."),
     ("too long", "The path to its project folder is too long for a container. Move the project somewhere shorter."),
     ("file watchers", "Too many containers are running for this computer’s Linux limits. Stop one, or run the installer again."),
     ("another agent or a terminal is still open", "Another agent is still running in it. Wait for that to finish."),
@@ -480,7 +486,7 @@ def action(data):
             raise Problem("T3 Code was restarted but isn’t running. Check the cathouse user service.")
     elif cmd == "housekeeping":
         return {"count": len(command(cmd, timeout=180).splitlines())}
-    elif cmd in ("warmup", "lightsout", "freshenup", "checkout", "overnight"):
+    elif cmd in ("warmup", "lightsout", "freshenup", "checkout", "overnight", "keyhole"):
         name = data.get("name")
         if not isinstance(name, str) or not re.fullmatch(SESSION, name):
             raise Problem("Invalid session name.")
@@ -504,11 +510,12 @@ def action(data):
             on = {r["name"] for r in sessions() or rooms if r["state"] == "running"}
             return [r["name"] for r in rooms if r["state"] == "running" and r["name"] not in on | {name}]
         try:
-            command(cmd, name, *extra, expect=room["id"], was=was)
+            output = command(cmd, name, *extra, expect=room["id"], was=was)
         except Problem as error:
             error.stopped = displaced()
             raise
-        return {"stopped": displaced()}
+        link = cmd == "keyhole" and re.search(r"http://localhost:\d+/#[A-Za-z0-9]{8}$", output, re.M)
+        return {"stopped": displaced(), **({"link": link[0]} if link else {})}
     else:
         raise Problem("Unknown action.")
     return {}

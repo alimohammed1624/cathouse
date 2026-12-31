@@ -203,7 +203,7 @@ mac() {
   if [ "$tty" = -it ]; then exec 3</dev/tty; else exec 3</dev/null; fi
   docker exec $tty -u "$user" -e XDG_RUNTIME_DIR="/run/user/$(id -u)" -e HOME="/home/$user" -e USER="$user" -e LANG=C.UTF-8 \
     -e CATHOUSE_ON_MAC=1 -e CATHOUSE_REF="$([ -e "$src/.git" ] && echo own || echo "${CATHOUSE_REF:-}")" -e CATHOUSE_UPDATING -e CATHOUSE_AUTO -e CATHOUSE_AGENTS="$agents" -e CATHOUSE_BIND=0.0.0.0 -e CATHOUSE_PORTS="$MAC_PORTS" \
-    -e CATHOUSE_YES="${CATHOUSE_YES:-0}" -e CATHOUSE_FRESH_BASE="${CATHOUSE_FRESH_BASE:-0}" -e CATHOUSE_POOL="${CATHOUSE_POOL:-15GiB}" cathouse sh /opt/cathouse/install.sh <&3
+    -e CATHOUSE_YES="${CATHOUSE_YES:-0}" -e CATHOUSE_FRESH_BASE="${CATHOUSE_FRESH_BASE:-0}" -e CATHOUSE_POOL="${CATHOUSE_POOL:-15GiB}" -e CATHOUSE_DESKTOP="${CATHOUSE_DESKTOP:-}" cathouse sh /opt/cathouse/install.sh <&3
   docker exec -u "$user" -e HOME="/home/$user" cathouse sh -c 'git config --global --replace-all credential.https://github.com.helper "!$HOME/.local/bin/cathouse git-login"'
   docker exec -u "$user" cathouse sh -c 'printf "%s\n" "$1" >"/home/$2/.config/cathouse/image"' sh "$image" "$user"
   mkdir -p "$HOME/.local/bin"; cp "$src/mac/cathouse" "$HOME/.local/bin/cathouse.new"; chmod +x "$HOME/.local/bin/cathouse.new"

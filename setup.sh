@@ -149,6 +149,8 @@ if [ ! -f "$ENVFILE" ]; then
 # Sessions get your GitHub login from gh, and the variables you have set. Every agent can read them.
 CATHOUSE_PASS_GITHUB=on
 CATHOUSE_PASS_ENV=on
+# A screen with Chrome for each session, which only runs once it's used. After switching it, run the installer again.
+CATHOUSE_DESKTOP=${CATHOUSE_DESKTOP:-on}
 # Installs new versions by itself, when no chat is working.
 CATHOUSE_AUTO_UPDATE=on
 # Limits for each container.
@@ -162,6 +164,8 @@ CATHOUSE_IDLE=1800
 E
 )
 fi
+
+if [ -n "${CATHOUSE_DESKTOP:-}" ]; then sed -i '/^CATHOUSE_DESKTOP=/d' "$ENVFILE"; [ -z "$(tail -c 1 "$ENVFILE")" ] || echo >>"$ENVFILE"; echo "CATHOUSE_DESKTOP=$CATHOUSE_DESKTOP" >>"$ENVFILE"; fi
 
 # Its snapshots are made last, so without one it's left over from an install that was interrupted. Sessions are copies, and don't need it.
 [ "${CATHOUSE_FRESH_BASE:-0}" != 1 ] || incus delete -f cathouse-base </dev/null >/dev/null 2>&1 || true
@@ -229,6 +233,54 @@ if [ "$(incus config get cathouse-base user.cathouse.tools </dev/null)" != 2 ]; 
   trap - ERR
   for s in $(incus snapshot list cathouse-base -c n -f csv </dev/null); do incus snapshot create --reuse cathouse-base "$s" </dev/null; done
   incus config set cathouse-base user.cathouse.tools=2 </dev/null
+fi
+
+# A screen for each session, with Chrome. It's only in the base container once, and only runs in a session that uses it. Everything else works without
+# it, so if this fails, such as where Google can't be reached, the next run of the installer or update tries again.
+change_base() (   # <script> <what the base has afterwards>
+  set -e
+  incus stop -f cathouse-base </dev/null >/dev/null 2>&1 || true
+  incus start cathouse-base </dev/null
+  incus exec cathouse-base --env DEBIAN_FRONTEND=noninteractive -- bash -ec "$1; sync" </dev/null
+  incus stop --timeout 60 cathouse-base </dev/null 2>/dev/null || incus stop -f cathouse-base </dev/null   # a slow shutdown shouldn't throw all that away
+  for s in $(incus snapshot list cathouse-base -c n -f csv </dev/null); do incus snapshot create --reuse cathouse-base "$s" </dev/null; done
+  incus config set cathouse-base user.cathouse.desktop="$2" </dev/null
+)
+restore_base() {   # without what's half done
+  incus stop -f cathouse-base </dev/null >/dev/null 2>&1 || true
+  incus snapshot restore cathouse-base "$(incus snapshot list cathouse-base -c n -f csv </dev/null | tail -n 1)" </dev/null || true
+  incus config set cathouse-base user.cathouse.tools=2 user.cathouse.desktop="$has_desktop" </dev/null || true   # the snapshot is from before these were set
+}
+screen_tools="tigervnc-standalone-server tigervnc-tools novnc websockify openbox xdotool maim x11-utils x11-xserver-utils xterm fonts-dejavu-core fonts-noto-color-emoji fonts-noto-core fonts-wqy-zenhei"
+add_desktop='
+  for _ in $(seq 1 60); do getent hosts dl.google.com >/dev/null 2>&1 && break; sleep 1; done
+  get=$(mktemp -d); chmod 755 "$get"
+  curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 2000 --speed-time 30 "https://dl.google.com/linux/direct/google-chrome-stable_current_$(dpkg --print-architecture).deb" -o "$get/chrome.deb" & chrome=$!
+  apt-get -o Acquire::Retries=5 update -qq
+  apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends '$screen_tools' >/dev/null
+  wait $chrome
+  apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends "$get/chrome.deb" >/dev/null
+  rm -r "$get"; apt-get clean'
+remove_desktop='apt-get purge -y -qq --autoremove google-chrome-stable '$screen_tools' >/dev/null'
+has_desktop=$(incus config get cathouse-base user.cathouse.desktop </dev/null)
+if grep -qiE '^CATHOUSE_DESKTOP=(off|0|no|false)$' "$ENVFILE"; then
+  if [ "$has_desktop" = 1 ]; then
+    echo "  - taking the screen and Chrome out of new sessions, as you switched that off"
+    set +e; change_base "$remove_desktop" ""; done=$?; set -e
+    [ $done = 0 ] || { echo "cathouse: Couldn't take them out. They do no harm there. To try again, run the installer again." >&2; restore_base; }
+  fi
+elif [ "$has_desktop" != 1 ]; then
+  pool=$(incus query /1.0/instances/cathouse-base </dev/null | jq -r .expanded_devices.root.pool)
+  if [ "$(incus query "/1.0/storage-pools/$pool/resources" </dev/null | jq '.space.total - .space.used')" -lt 3221225472 ]; then
+    echo "cathouse: Not adding a screen for sessions, because the storage for containers has less than 3 GB left. Remove sessions you don't need and run the installer again." >&2
+  else
+    echo "  - adding a screen that sessions can turn on, with Chrome. That downloads about 400 MB"
+    set +e; change_base "$add_desktop" 1; added=$?; set -e   # inside an "if", it would go on after an error
+    if [ $added != 0 ]; then
+      echo "cathouse: Couldn't add a screen for sessions. Everything else works. To try again, run the installer again." >&2
+      restore_base
+    fi
+  fi
 fi
 
 for place in HOME APP T3 T3_HOME; do declare "u$place=${!place//%/%%}"; done   # as systemd wants them

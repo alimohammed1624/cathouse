@@ -1,0 +1,271 @@
+#!/usr/bin/python3 -I
+"""desktop: this container's own screen, which your user can watch and take over.
+  desktop start                        turn it on. Everything else here does that too. Prints where your user can watch
+  desktop open <address>               open a page in Chrome
+  desktop run <command...>             start a program on it, and leave it running
+  desktop look [file.png]              take a screenshot and print its path. Open that file to see it
+  desktop windows                      list what's open: id, x, y, width, height, title
+  desktop click <x> <y> [left|middle|right] [times]
+  desktop move <x> <y>
+  desktop drag <x> <y> <to x> <to y>
+  desktop scroll <x> <y> <up|down|left|right> [steps]
+  desktop type <text>                  type into what has the focus. A line break presses Enter, a tab goes to the next field
+  desktop key <keys...>                press keys, such as  Return  or  ctrl+l
+  desktop stop                         turn it off, with everything on it
+Positions are pixels in the screenshot, from the top left. To use it from your own programs, run  desktop start  and set DISPLAY=:1.
+At a login page, ask your user to take over the screen and sign in there, never in chat."""
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import socket
+import string
+import subprocess
+import sys
+import tempfile
+import time
+
+DISPLAY, VNC, WEB = ":1", 5901, 5801   # the ports that VNC has always used for a first screen and its page
+SIZE = "1440x900"
+UNIT = "cathouse-screen.service"
+SHARED = Path("/var/lib/cathouse")       # cathouse reads the password here, outside
+OWN = Path("/tmp/desktop")               # screenshots and logs
+KEYS = Path("/run/cathouse-screen/keys") # spare ones, for what  desktop type  has no key for
+BUTTONS = dict(left="1", middle="2", right="3", up="4", down="5")
+SCROLL = dict(up="4", down="5", left="6", right="7")
+env = {**os.environ, "DISPLAY": DISPLAY}
+env.pop("WAYLAND_DISPLAY", None)
+
+
+def fail(text):
+    sys.exit(f"desktop: {text}")
+
+
+def connects(kind, address):
+    try:
+        with socket.socket(kind) as probe:
+            probe.settimeout(5)
+            return not probe.connect_ex(address)
+    except OSError:   # an agent's sandbox may not allow even trying
+        return False
+
+
+def answers():
+    return connects(socket.AF_UNIX, f"/tmp/.X11-unix/X{DISPLAY[1:]}")
+
+
+def listens(port):
+    return connects(socket.AF_INET, ("127.0.0.1", port))
+
+
+def password():
+    try:
+        return json.loads((SHARED / "screen").read_text())["password"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def serve():
+    """What the service runs: the screen, a window manager and the page to watch it on. If one ends, they all do, and systemd starts them again."""
+    run = Path(env["RUNTIME_DIRECTORY"])   # systemd makes it, and removes it afterwards
+    (SHARED / "screen").unlink(missing_ok=True)   # an earlier one's password
+    word = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8))   # all that VNC looks at
+    (run / "passwd").write_bytes(subprocess.run(["vncpasswd", "-f"], input=word.encode() + b"\n", capture_output=True, check=True).stdout)
+    web = run / "web"
+    web.mkdir()
+    for name, target in {"index.html": "/usr/local/share/cathouse/screen.html", "core": "/usr/share/novnc/core", "vendor": "/usr/share/novnc/vendor"}.items():
+        (web / name).symlink_to(target)
+    (web / "name").write_text(os.uname().nodename)
+    with tempfile.NamedTemporaryFile("w", dir=SHARED, prefix=".screen", delete=False) as file:
+        json.dump(dict(password=word), file)
+    os.replace(file.name, SHARED / "screen")
+    parts = [subprocess.Popen(["Xvnc", DISPLAY, "-geometry", SIZE, "-depth", "24", "-rfbport", str(VNC), "-localhost", "-SecurityTypes", "VncAuth", "-PasswordFile", run / "passwd",
+                               "-AlwaysShared", "-AcceptSetDesktopSize=0",
+                               "-BlacklistThreshold=1000000000",   # everybody comes from the same address, so any web page could lock your user out. Nobody guesses this password
+                               "-desktop", f"cathouse {os.uname().nodename}"])]
+    for _ in range(200):
+        if answers() or parts[0].poll() is not None:
+            break
+        time.sleep(0.05)
+    subprocess.run(["xsetroot", "-solid", "#37212b"], env=env)
+    # screen.html presses new letters with these held at first, which other programs ignore by themselves
+    subprocess.run(["xrdb", "-nocpp", "-merge"], env=env, input=b"*VT100.translations: #override Ctrl Mod4 <KeyPress>: ignore()\n")
+    # A letter that the keyboard doesn't have gets a spare key. There are 18, but nobody needs its media keys, except those that Chrome goes back, forward or reloads with, whatever is on them. Some are for write(), the rest is for who watches.
+    spare = re.findall(r"^keycode +(\d+) =(?: XF86(?!Back\b|Forward\b|Reload\b)\w+| NoSymbol)*\s*$", tool("xmodmap", "-pke"), re.M)
+    tool("xmodmap", *(word for code in spare for word in ("-e", f"keycode {code} =")))
+    KEYS.write_text(" ".join(spare[:40]))
+    parts.append(subprocess.Popen(["openbox", "--sm-disable"], env=env))
+    parts.append(subprocess.Popen(["websockify", "--web", web, "--file-only", f"127.0.0.1:{WEB}", f"127.0.0.1:{VNC}"]))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        while all(part.poll() is None for part in parts):
+            time.sleep(1)
+        sys.exit(1)
+    finally:
+        (SHARED / "screen").unlink(missing_ok=True)
+        for part in parts:
+            part.terminate()
+
+
+def start():
+    if answers() and listens(WEB) and password():
+        return
+    if not shutil.which("Xvnc"):
+        fail("this session has no screen in it, as it was made before cathouse had them or without one. Ask your user to run  cathouse freshenup " + os.uname().nodename + "  or, if that doesn't help,  cathouse doctor")
+    if answers() and not password():
+        fail(f"something else in this session already uses the display {DISPLAY}, which the screen needs. Stop that first")
+    if not password() and (busy := next(filter(listens, (WEB, VNC)), None)):
+        fail(f"something else in this session uses port {busy}, which the screen needs. Stop that, or give it another port")
+    subprocess.run(["sudo", "-n", "systemctl", "reset-failed", UNIT], capture_output=True)
+    done = subprocess.run(["sudo", "-n", "systemd-run", "--quiet", "--collect", f"--unit={UNIT}", f"--uid={os.getuid()}", f"--gid={os.getgid()}", "--property=Restart=on-failure",
+                           "--property=RestartSec=1", "--property=RuntimeDirectory=cathouse-screen",
+                           # /tmp survives a stop, and with it what an earlier screen left there
+                           f"--property=ExecStartPre=+/usr/bin/rm -f /tmp/.X{DISPLAY[1:]}-lock /tmp/.X11-unix/X{DISPLAY[1:]}", f"--setenv=HOME={env['HOME']}", "/usr/local/bin/desktop", "serve"], capture_output=True, text=True)
+    if done.returncode and "already" not in done.stderr:   # another command may be starting it too
+        fail("couldn't reach or start the screen: " + (done.stderr.strip().split("\n")[0].rstrip(".") or "sudo didn't say why") + ". In a sandbox, ask to run this outside of it")
+    for _ in range(150):
+        if answers() and listens(WEB) and password():
+            return
+        time.sleep(0.1)
+    fail(f"the screen didn't start. See why with:  sudo journalctl -u {UNIT} -n 30")
+
+
+def tool(*args, timeout=60):
+    try:
+        done = subprocess.run(args, env=env, capture_output=True, text=True, errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        fail(f"that took longer than {timeout} seconds, so it was stopped halfway. Do less at once")
+    if done.returncode or "No such key name" in done.stderr:
+        why = done.stderr.strip().split("\n")
+        if missing := re.search(r"No such key name '(.*?)'", done.stderr):
+            fail(f"there's no key called {missing[1]}. Names are like  Return  Escape  Page_Down  ctrl+l")
+        fail(" ".join(why[:2 if why[0].endswith(":") else 1]) or f"{args[0]} failed")
+    return done.stdout
+
+
+def write(text):
+    """xdotool lends a character that has no key a spare one, and takes it back before some programs have looked. So they're all lent first, and stay until others are needed."""
+    spare = KEYS.read_text().split()
+    while text:
+        lent, end = {}, 0
+        for end, c in enumerate(text, 1):
+            if c > "\x7f" and c not in lent:
+                if len(lent) == len(spare):
+                    end -= 1
+                    break
+                lent[c] = spare[len(lent)]
+        if not end:
+            fail("this screen has no spare keys for that text")
+        if lent:
+            time.sleep(0.25)   # what was typed before has to arrive first
+            tool("xmodmap", *(word for c, code in lent.items() for word in ("-e", f"keycode {code} = U{ord(c):04X} U{ord(c):04X}")))
+            time.sleep(0.25)
+        tool("xdotool", "type", "--clearmodifiers", "--delay", "12",   # Caps Lock too
+             "--", text[:end], timeout=60 + end // 20)
+        text = text[end:]
+
+
+def launch(*command):
+    """Outlives the command that started it, and keeps its output."""
+    OWN.mkdir(exist_ok=True)
+    log = OWN / (re.sub(r"\W+", "-", os.path.basename(command[0]))[:40] + ".log")
+    with open(log, "a") as output:
+        try:
+            program = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True)
+        except OSError as error:
+            fail(f"couldn't start {command[0]}: {error.strerror}")
+    time.sleep(0.5)
+    if program.poll():
+        fail(f"{command[0]} ended right away. Its output is in {log}")
+    return log
+
+
+def windows():
+    found = []
+    for window in re.findall(r"0x[0-9a-f]+", tool("xprop", "-root", "_NET_CLIENT_LIST").partition("#")[2]):
+        about = subprocess.run(["xwininfo", "-id", window], env=env, capture_output=True, text=True, errors="replace").stdout
+        place = re.findall(r"^  (?:Absolute upper-left [XY]|Width|Height): +(-?\d+)$", about, re.M)
+        name = re.search(r'^xwininfo: Window id: \S+ "(.*)"$', about, re.M)
+        if len(place) == 4:
+            found.append(" ".join([window, *place, name[1] if name else ""]))
+    return "\n".join(found) or "nothing is open"
+
+
+def place(*words):
+    for word, most in zip(whole(*words), map(int, SIZE.split("x") * 2)):
+        if int(word) >= most:
+            fail(f"{' '.join(words)} is outside of the screen, which is {SIZE}")
+    return words
+
+
+def whole(*words):
+    for word in words:
+        if not re.fullmatch(r"[0-9]{1,5}", word):
+            fail(f"{word} isn't a position or a count. See:  desktop help")
+    return words
+
+
+def main(args):
+    command, rest = (args or ["help"])[0], args[1:]
+    if command in ("help", "-h", "--help") or command != "type" and {"-h", "--help"} & set(rest[:1]):
+        return print(__doc__)
+    if command == "serve":
+        return serve()
+    if command == "stop":
+        done = subprocess.run(["sudo", "-n", "systemctl", "stop", UNIT], capture_output=True, text=True)
+        return done.returncode and "not loaded" not in done.stderr and fail("couldn't turn it off: " + (done.stderr.strip().split("\n")[0].rstrip(".") or "sudo didn't say why") + ". In a sandbox, ask to run this outside of it")
+    count = dict(start=(0, 0), open=(1, 1), run=(1, 999), look=(0, 1), windows=(0, 0), click=(2, 4), move=(2, 2), drag=(4, 4), scroll=(3, 4), type=(1, 1), key=(1, 99)).get(command)
+    if not count:
+        fail(f"there's no command called {command}. See:  desktop help")
+    if not count[0] <= len(rest) <= count[1]:
+        fail(f"that isn't how {command} works. See:  desktop help")
+    start()
+    if command == "start":
+        print(f"The screen is on, as DISPLAY={DISPLAY}, {SIZE}.\nYour user can watch it, and take over, with:  cathouse screen {os.uname().nodename}")   # not with its password, as chats are kept
+    elif command == "open":
+        if subprocess.run(["pgrep", "-x", "chrome"], capture_output=True).returncode:   # the same goes for Chrome, which would think it's still open
+            for left in Path(env["HOME"], ".config/google-chrome").glob("Singleton*"):
+                left.unlink(missing_ok=True)
+        launch("google-chrome", "--ozone-platform=x11", "--password-store=basic", "--no-first-run", "--no-default-browser-check", "--start-maximized", "--", rest[0])
+        print("Opened. Give it a moment, then use:  desktop look")
+    elif command == "run":
+        print(f"Started. Its output goes to {launch(*rest)}")
+    elif command == "look":
+        OWN.mkdir(exist_ok=True)
+        path = os.path.abspath(rest[0] if rest else OWN / f"screen-{time.strftime('%H%M%S')}-{secrets.token_hex(2)}.png")
+        tool("maim", "--hidecursor", "--quality", "3", "--format", "png", path)
+        print(path)
+    elif command == "windows":
+        print(windows())
+    elif command == "click":
+        button = rest[2] if len(rest) > 2 else "left"
+        if button not in ("left", "middle", "right"):
+            fail("the button is left, middle or right")
+        if rest[3:] == ["0"]:
+            fail("click at least once")
+        tool("xdotool", "mousemove", *place(*rest[:2]), "click", "--repeat", *whole(rest[3] if len(rest) > 3 else "1"), "--delay", "80", BUTTONS[button])
+    elif command == "move":
+        tool("xdotool", "mousemove", *place(*rest))
+    elif command == "drag":
+        x, y, to_x, to_y = map(int, place(*rest))
+        steps = [str(part) for step in range(1, 11) for part in ("mousemove", x + (to_x - x) * step // 10, y + (to_y - y) * step // 10, "sleep", "0.02")]
+        tool("xdotool", "mousemove", str(x), str(y), "mousedown", "1", "sleep", "0.05", *steps, "mouseup", "1")
+    elif command == "scroll":
+        if rest[2] not in SCROLL:
+            fail("scroll up, down, left or right")
+        tool("xdotool", "mousemove", *place(*rest[:2]), "click", "--repeat", *whole(rest[3] if len(rest) > 3 else "3"), "--delay", "30", SCROLL[rest[2]])
+    elif command == "type":
+        for part in re.split(r"(\n)", rest[0].replace("\r\n", "\n")):
+            if part == "\n":
+                tool("xdotool", "key", "Return")
+            elif part:
+                write(part)
+    elif command == "key":
+        tool("xdotool", "key", "--delay", "40", "--", *rest)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
