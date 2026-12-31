@@ -241,7 +241,7 @@ def sessions():
     return [dict(place(cwd), name=n, state=state.lower(), memory=mem, disk=disk,
                  keep=keep == "true", id=uuid)
             for n, state, mem, disk, cwd, keep, uuid in csv.reader(rows.splitlines())
-            if re.fullmatch(SESSION, n) and Path(cwd).parent != LOGIN_DIR]
+            if re.fullmatch(SESSION, n) and Path(cwd).parent not in (LOGIN_DIR, LOGIN_DIR.with_name("doctor"))]
 
 
 def storage():

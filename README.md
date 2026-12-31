@@ -18,6 +18,7 @@
 | `cathouse frontdesk` | `ui` | Do all of this from a web page |
 | `cathouse touchup` | `update` | Get the newest version. Runs by itself, too. |
 | `cathouse mood` | `services` | See if the house is ready for company |
+| `cathouse housecall` | `doctor` | Find out what's wrong, and how to fix it |
 | `cathouse turnon` | `services start` | Start everything in the background |
 | `cathouse turnoff` | `services stop` | Stop it all |
 | `cathouse everynight` | `services enable` | Start by itself, whenever the computer does |
@@ -201,6 +202,17 @@ cathouse everynight      # do
 `byappointment` doesn't stop what's running and `everynight` doesn't start it: they only decide what happens at the next
 start. Turning everything off ends what agents are doing in T3 Code, but sessions in a terminal carry on. Running the
 installer puts everything back on.
+
+## When something's wrong
+
+```sh
+cathouse housecall            # checks everything, and says what to do
+cathouse housecall --live     # also has each agent say one word, which uses a little of your plan
+cathouse housecall --report   # the same as text for an issue, without addresses, names or keys
+```
+
+`NO` marks what's wrong, and `-` what's only good to know, such as an agent you don't use. It changes nothing and sends nothing about you. With an API key or gateway it asks for the list of models, which is free. The installer does the
+same check at the end.
 
 ## Staying fresh
 

@@ -164,6 +164,28 @@ if [ -x "${C%/*}/pi-real" ]; then
   echo CODEWORD-append >"$B/pi/APPEND_SYSTEM.md"
   check "and Pi's, however it's started" "$($C run "$W/plain" pi 'RULES?' -p --offline </dev/null 2>&1)" "RULES: told, after CODEWORD-append"; rm "$B/pi/APPEND_SYSTEM.md"
 fi
+"$C" rm "$W/left"; "$C" rm "$W/right"
+check "the doctor finds nothing wrong" "$($C doctor; echo "exit=$?")" "Everything's in order.
+exit=0"
+sed 's#^ANTHROPIC_BASE_URL=.*#ANTHROPIC_BASE_URL=http://127.0.0.1:9#' "$HOME/.config/cathouse/env" >"$W/dead"
+check "or says what is, and how to fix it" "$(CATHOUSE_ENV=$W/dead $C housecall; echo "exit=$?")" "NO   Anthropic gateway: doesn't answer
+       Check it in  cathouse frontdesk, and that it's running"
+check "with its own exit code" "$(CATHOUSE_ENV=$W/dead $C housecall >/dev/null; echo "exit=$?")" "exit=1"
+check "each agent answers it" "$($C doctor --live | grep -c "asked for a word: answered") $($C lineup | grep -c /doctor/)" "$(find "${C%/*}" -name '*-real' | wc -l) 0"
+mkdir -p "${C%/bin/*}/doctor/claude"; echo precious >"${C%/bin/*}/doctor/claude/notes"; "$C" doctor --live >/dev/null
+check "without touching anything that's there" "$(cat "${C%/bin/*}/doctor/claude/notes") $(ls "${C%/bin/*}/doctor")" "precious claude"; rm -r "${C%/bin/*}/doctor/claude"
+"$C" doctor --live >/dev/null 2>&1 </dev/null & q=$!; sleep 4; kill -TERM $q; sleep .5; kill -TERM $q 2>/dev/null; wait $q
+check "and leaves nothing behind when it's cut off" "$($C lineup | grep -c /doctor/) $(ls "${C%/bin/*}/doctor" | wc -l)" "0 0"
+grep -vE '^(CATHOUSE_CODEX_|ANTHROPIC_)' "$HOME/.config/cathouse/env" >"$W/nothing"
+[ -n "$(jq -r '.defaultProvider // empty' "$B/pi/settings.json" 2>/dev/null)" ] || check "and when nothing is set up" "$(env -u CATHOUSE_CODEX_URL CATHOUSE_ENV=$W/nothing $C doctor | grep -c 'NO   Models: none are set up')" "1"
+check "the doctor notices when sessions have nothing to start from" "$(CATHOUSE_BASE=cathouse-base/nope $C doctor)" "NO   Base container: isn't finished"
+mkdir "$W/deafctl"; printf '#!/bin/sh\necho no >&2; exit 1\n' >"$W/deafctl/systemctl"; chmod +x "$W/deafctl/systemctl"
+grep -v '^CATHOUSE_CODEX_' "$HOME/.config/cathouse/env" >"$W/no-openai"
+check "what you don't use isn't a problem" "$(env -u CATHOUSE_CODEX_URL CATHOUSE_ENV=$W/no-openai $C doctor | grep -A9 'OpenAI models'; echo "exit=${PIPESTATUS[0]}")" "-    OpenAI models: aren't set up"
+check "and when it can't see the services" "$(PATH=$W/deafctl:$PATH $C doctor)" "NO   Background services: can't be checked"
+systemctl --user stop cathouse-ui; check "and that something is off, also in its report" "$($C doctor --report 2>/dev/null; echo "exit=$?")" "Front desk: is stopped. Advice: cathouse turnon"; systemctl --user start cathouse-ui
+check "its report has nothing private in it" "$(CATHOUSE_ENV=$W/dead $C doctor --report 2>&1 | grep -cE "$HOME|$(hostname)|127.0.0.1|localhost|$(sed -n 's/^ANTHROPIC_AUTH_TOKEN=//p' "$HOME/.config/cathouse/env")|$(id -un)"; echo -)" "0
+-"
 check "lineup says what's kept on" "$($C overnight "$W/plain"; $C lineup | grep "/plain$"; $C overnight "$W/plain" off)" "running, kept on"
 check "says when setup didn't finish" "$(CATHOUSE_BASE=cathouse-base/nothing PATH=$W/half:$PATH; mkdir -p "$W/half" "$W/never"; printf '#!/bin/sh\ncase "$*" in "snapshot list cathouse-base"*) exit 0 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/half/incus"; chmod +x "$W/half/incus"; CATHOUSE_BASE=$CATHOUSE_BASE PATH=$PATH $C run "$W/never" true </dev/null 2>&1)" "setup didn't finish"
 check "won't share this computer's system folders" "$(for d in /etc /var /usr/bin /boot; do $C run $d true </dev/null 2>&1; done | grep -c "can't be shared")" "4"
@@ -601,6 +623,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", 8478), H).serve_forever()
 PY
 python3 "$W/rel.py" "$W/rel" & rel=$!; export CATHOUSE_RELEASES=http://127.0.0.1:8478; touchup() { "$A/bin/cathouse-update" "$@" 2>&1 | tail -1; }
 echo "v$(cat "$A/version")" >"$W/rel/latest"; check "knows when it's up to date" "$(sleep 1; "$C" touchup 2>&1)" "is the newest version"
+for _ in {1..60}; do curl -s -o /dev/null -m 2 "localhost:${CATHOUSE_T3_PORT:-3780}" && break; sleep .5; done   # T3 Code was only just started again
 release v9.9.1 'echo "# marked" >>bin/cathouse-ports'; new "busy$X" 'RUN: sleep 25; echo woke' >"$W/busy" & sleep 9
 touchup --auto; check "an update waits while a chat is working" "$("$C" version)" "$(cat "$W/version")"; wait $!; check "and doesn't interrupt it" "$(cat "$W/busy")" "woke"; "$C" rm "$(jq -r .threadId "$W/busy")"
 envf=$HOME/.config/cathouse/env; cp "$envf" "$W/envf"; sed -i '/^CATHOUSE_AUTO_UPDATE=/d' "$envf"; echo CATHOUSE_AUTO_UPDATE=off >>"$envf"
