@@ -244,6 +244,19 @@ def sessions():
             if re.fullmatch(SESSION, n) and Path(cwd).parent not in (LOGIN_DIR, LOGIN_DIR.with_name("doctor"))]
 
 
+def details(rooms):
+    """Adds what each session is up to. Without it, the page still works."""
+    try:
+        found = {about["session"]: about for about in json.loads(run(CLI, "ls", "--json", timeout=4) or "[]")}
+    except (ValueError, TypeError, KeyError):
+        found = {}
+    for room in rooms:
+        about = found.get(room["name"])
+        if about and about.get("id") == room["id"]:
+            room.update(doing=about["doing"], idle=about["idleSeconds"], stopsIn=about["stopsInSeconds"], goesIn=about["removedInSeconds"], settled=about["settled"], agents=about["agents"], chat=about["chat"], servers=about["servers"])
+    return rooms
+
+
 def storage():
     try:
         base = json.loads(run("incus", "query", "/1.0/instances/cathouse-base") or "{}")
@@ -276,7 +289,7 @@ def release():
 def status():
     env = settings()
     rooms = sessions()
-    return dict(sessions=rooms, storage=storage() if rooms is not None else None,
+    return dict(sessions=details(rooms) if rooms else rooms, storage=storage() if rooms is not None else None,
                 cleanup=active("cathouse-clean.timer"), models=model_status(env), limits=limit_status(env), customLimits=custom_limits(env), computer=COMPUTER,
                 t3data=(T3_HOME / "userdata/statev2.sqlite").exists(), signing=[p for p in LOGINS if logins[p]["state"] in ACTIVE],
                 limitsRev=revision(env, LIMIT_KEYS), release=release(), passing={name: env.get(var, "on").lower() not in ("off", "0", "no", "false") for name, var in PASSING.items()},
@@ -406,17 +419,19 @@ FAILURES = [
 ]
 
 
-def command(*args, timeout=150, expect=None):
+def command(*args, timeout=150, expect=None, was=None):
     """Run cathouse. Returns its output, or raises a Problem that says why it failed."""
     try:   # it checks that it's still the container the page showed, once nothing else can change that
         r = subprocess.run(["timeout", "-k", "30", str(timeout), CLI, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout + 40,
-                           env={**os.environ, **({"CATHOUSE_EXPECT": expect} if expect else {})})   # asked to stop first, so it can undo what's half done
+                           env={**os.environ, **({"CATHOUSE_EXPECT": expect} if expect else {}), **({"CATHOUSE_WAS": was} if was else {})})   # asked to stop first, so it can undo what's half done
     except subprocess.TimeoutExpired:
         raise Problem("That took too long. Check that Incus is responding.")
     if r.returncode in (124, 137):
         raise Problem("That took too long. Check that Incus is responding.")
     if r.returncode:
         text = r.stderr.decode(errors="replace")
+        if "started working in the meantime" in text:
+            raise Conflict("It started working since this page was updated, and that would interrupt it. Check it, then try again.")
         why = next((message for part, message in FAILURES if part in text), None)
         if not why and sessions() is None:
             why = "Incus isn’t responding. Restarting this computer usually fixes that."
@@ -482,11 +497,14 @@ def action(data):
             raise Conflict("That session was removed since you opened this page.")
         if room["id"] != data.get("id"):   # never touch a newer container than the one the user saw
             raise Conflict("That session got a fresh container since you opened this page. Check it, then try again.")
+        was = None   # what the page showed, unless somebody has agreed to interrupt it
+        if cmd in ("lightsout", "freshenup", "checkout") and data.get("busy") is False:
+            was = "running" if data.get("state") == "running" else "stopped"
         def displaced():
             on = {r["name"] for r in sessions() or rooms if r["state"] == "running"}
             return [r["name"] for r in rooms if r["state"] == "running" and r["name"] not in on | {name}]
         try:
-            command(cmd, name, *extra, expect=room["id"])
+            command(cmd, name, *extra, expect=room["id"], was=was)
         except Problem as error:
             error.stopped = displaced()
             raise

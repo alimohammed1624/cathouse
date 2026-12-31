@@ -93,6 +93,8 @@ td:nth-child(3){font:13px var(--mono)}td:nth-child(3) small{display:block;font-s
 .project>div{min-width:0}
 .where{display:block;font-size:13px;color:var(--muted);white-space:normal;overflow-wrap:anywhere;max-width:clamp(120px,14vw,205px)}
 .project code{font-size:11px;color:var(--muted)}
+.servers{display:flex;flex-wrap:wrap;gap:4px 10px;font:12px/1.5 var(--mono);white-space:normal;max-width:clamp(120px,14vw,205px)}.servers:empty{display:none}
+.now{display:block;margin:5px 0 0 3px;font-size:12px;line-height:1.35;color:var(--muted);white-space:normal;max-width:110px}.now:empty{display:none}
 .fob{width:32px;height:46px;color:var(--brass)}
 .pill{display:inline-flex;align-items:center;gap:6px;color:var(--muted);background:var(--paper);font-size:12px;font-weight:600;border-radius:30px;padding:4px 10px}
 .pill:before,.dot{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor}
@@ -178,7 +180,7 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
  .fob{display:none}.tools{padding-inline:18px}.bar{gap:14px}
 }
 @media(max-width:1020px){
- .grid{grid-template-columns:1fr}.fob{display:block}.project strong,.where{max-width:22vw}
+ .grid{grid-template-columns:1fr}.fob{display:block}.project strong,.where,.servers{max-width:22vw}
  #health:has(#t3:not([hidden])){display:grid;grid-template-columns:1fr 1fr;gap:32px}
  #t3{border:none;margin:0;padding:0}.bar{gap:8px}nav a{padding:9px 7px}
  .hero{min-height:178px}.hero p{font-size:18px}.art{right:0}
@@ -187,7 +189,7 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
  .bar{flex-wrap:wrap;padding:14px 0 7px;justify-content:space-between}.brand{font-size:31px}.brand svg{width:34px}
  nav{order:3;width:100%;margin:0;justify-content:space-between;gap:0}nav a{font-size:13px}
  .providers{grid-template-columns:1fr}.limits{grid-template-columns:repeat(2,1fr)}
- .hero p{max-width:300px}.fob{display:none}.project strong,.where{max-width:23vw}
+ .hero p{max-width:300px}.fob{display:none}.project strong,.where,.servers{max-width:23vw}
 }
 @media(max-width:680px){
  .wrap{width:92%}.head{gap:12px;padding:17px 16px}.head .split{flex-wrap:wrap}
@@ -198,9 +200,10 @@ dialog .two{display:flex;justify-content:flex-start;width:100%;gap:16px;margin-t
  table,tbody{display:block}thead{position:absolute;clip-path:inset(50%);height:1px;overflow:hidden}
  tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px 10px;align-items:center;border-top:1px solid var(--edge);padding:17px 16px}
  td,tr+tr td,td:first-child,td:last-child{border:0;padding:0;display:block}
- td:first-child{grid-column:1/3}.project strong,.where{max-width:none}.project{gap:9px}.project code{font-size:10px}.fob{display:block;width:27px}
+ td:first-child{grid-column:1/3}.project strong,.where,.servers{max-width:none}.project{gap:9px}.project code{font-size:10px}.fob{display:block;width:27px}
  td:nth-child(2){grid-row:2;grid-column:2;justify-self:end}td:nth-child(3){grid-row:2;grid-column:1;color:var(--muted);font-size:12px}
- td:nth-child(3):before{content:"Memory  ·  ";font-family:system-ui}td:nth-child(3) small{display:inline;margin-left:8px}
+ td:nth-child(3):before{content:"Memory  ·  ";font-family:system-ui}td:nth-child(3) small{margin-top:2px}
+ td:nth-child(2){text-align:right}.now{margin:5px 3px 0 auto;max-width:38vw}td:nth-child(3){white-space:normal;align-self:start}
  td:nth-child(4){display:flex;align-items:center;gap:3px;flex-wrap:wrap}
  td:nth-child(4):before{content:"Keep on";font:600 13px system-ui}
  .tools{align-items:start;font-size:12px}.tools .i{margin-top:2px}
@@ -534,6 +537,18 @@ const label = r => state.sessions.filter(s=>s.project===r.project).length>1 ? `$
 const mib = s => {const [,n,unit]=/^([\d.]+)([KMGT])iB$/.exec(s||'')||[]; return n?Math.floor(n*{K:1/1024,M:1,G:1024,T:1048576}[unit]):0}   // what Incus prints
 const names = ids => state.sessions.filter(r=>ids.includes(r.name)).map(label).join(' and ')
 const full = () => state.limits.running!==null && state.sessions.filter(s=>s.state==='running').length>=state.limits.running
+const agents = {claude:'Claude Code',codex:'Codex',pi:'Pi',opencode:'OpenCode'}
+const minutes = s => s<60?'under a minute':`${Math.floor(s/60)} min`
+function now(r) {   // which agent, and what happens to it next
+  const who=(r.agents||[]).map(a=>agents[a]).join(', '), first=s=>s[0].toUpperCase()+s.slice(1)
+  let next=''
+  if(state.cleanup && typeof r.goesIn==='number' && !(r.stopsIn!==null&&r.stopsIn<r.goesIn)) next=`its chat is archived or deleted, so it goes in ${minutes(r.goesIn)}`
+  else if(state.cleanup && r.settled) next='its chat is settled, so it’s cleaned up soon'+(r.settled==='automatic'?', unless something in it isn’t saved':'')
+  else if(r.state==='running' && r.doing==='idle') next=`idle ${minutes(r.idle)}`+(r.stopsIn===null||!state.cleanup?'':`, stops in ${minutes(r.stopsIn)}`)
+  return who&&next?`${who} · ${next}`:who||(next&&first(next))
+}
+const occupied = r => r.state==='running' && ['working','in use'].includes(r.doing)
+const unsure = r => r.state==='running' && !r.doing
 const made = message => ({stopped}) => message+(stopped?.length?` ${names(stopped)} stopped to make room.`:'')
 function fob(n) {
   return `<svg class="fob" viewBox="0 0 34 48" aria-hidden="true">
@@ -556,19 +571,27 @@ function renderSessions(rooms,t3) {
   if($('#summary').textContent!==summary) $('#summary').textContent=summary
   if (!rooms.length) empty.innerHTML=`${icon('box')}<h3>No sessions yet</h3>
     <p>${t3?'Start a chat in T3 Code and it appears here. Or open':'Open'} a terminal and run this, with your own project folder:</p><code>cathouse entertain ~/my-project claude</code>`
+  rooms.sort((a,b)=>(b.state==='running')-(a.state==='running'))   // what's going on comes first
   $('tbody').replaceChildren(...rooms.map((r,index)=>{
     const row=document.createElement('tr'), on=r.state==='running'
     const cmd=on?'lightsout':'warmup', verb=on?'Stop':'Start'
-    row.innerHTML=`<td><div class="project">${fob(index+1)}<div><strong></strong><span class="where"></span><code></code></div></div></td>
-      <td><span class="pill${on?' good':''}"></span></td><td></td>
+    row.innerHTML=`<td><div class="project">${fob(index+1)}<div><strong></strong><span class="where"></span><code></code><span class="servers"></span></div></div></td>
+      <td><span class="pill${on?' good':''}"></span><span class="now"></span></td><td></td>
       <td><button role="switch" class="switch" aria-checked="${r.keep}"><span></span></button></td>
       <td><div class="flex"><button class="two action">${icon(on?'stop':'start')}<span>${verb}<span class="cmd">${cmd}</span></span></button>
       <button class="icon more" title="Fresh container or remove">${icon('dots')}</button></div></td>`
     row.querySelector('strong').textContent=r.project
-    row.querySelector('.where').textContent=r.where
+    row.querySelector('.where').textContent=!r.chat?r.where:r.where==='T3 Code chat'?r.chat:`${r.chat} · ${r.where}`   // it may say why something was kept
     row.querySelector('.where').title=r.path
     row.querySelector('code').textContent=r.name
-    row.querySelector('.pill').textContent=r.state[0].toUpperCase()+r.state.slice(1)
+    const state=r.doing&&r.doing!=='idle'?r.doing:r.state
+    row.querySelector('.pill').textContent=state[0].toUpperCase()+state.slice(1)
+    row.querySelector('.now').textContent=now(r)
+    for(const {port,address} of r.servers||[]) {
+      const link=document.createElement('a')
+      Object.assign(link,{href:address,target:'_blank',rel:'noreferrer',textContent:':'+new URL(address).port,title:`Open what it has on port ${port}`})
+      row.querySelector('.servers').append(link)
+    }
     row.cells[2].innerHTML='<span></span><small title="What removing it gives back"></small>'
     row.cells[2].children[0].textContent=r.memory||'—'
     row.cells[2].children[1].textContent=/[1-9]/.test(r.disk||'')?`${r.disk} disk`:''
@@ -580,8 +603,9 @@ function renderSessions(rooms,t3) {
     }
     control('switch','Keep on when idle',()=>action({action:'overnight',name:r.name,id:r.id,keep:!r.keep},
       r.keep?'Idle cleanup enabled.':'This session will stay on when idle.'))
-    const go=()=>action({action:cmd,name:r.name,id:r.id},made(on?'Session stopped.':'Session started.'))
-    control('action',verb,()=>on||!full()?go():confirmAction('Start '+r.project+'?',
+    const go=()=>action({action:cmd,name:r.name,id:r.id,busy:occupied(r)||unsure(r),state:r.state},made(on?'Session stopped.':'Session started.'))
+    control('action',verb,()=>occupied(r)||unsure(r)?confirmAction('Stop '+r.project+'?',
+      (r.doing==='working'?'Its agent is working right now. ':r.doing?'A terminal or agent is open in it. ':'It can’t be told right now whether something is running in it. ')+'Stopping interrupts that. Everything in the container stays.','Stop session',go):on||!full()?go():confirmAction('Start '+r.project+'?',
       'You’re at the running limit, so the longest-idle session will be stopped. That interrupts anything running in it.','Start session',go))
     control('more','More actions',()=>{
       modal(r.project,`<button id="fresh" class="two">${icon('refresh')}<span>Fresh container<span class="cmd">freshenup</span></span></button>
@@ -591,8 +615,8 @@ function renderSessions(rooms,t3) {
         $(fresh?'#fresh':'#remove').onclick=()=>confirmAction(verb+' for '+r.project+'?',
           `<span class="which"><b>${text(r.path)}</b><code>${r.name}</code></span>`+(fresh?'The current container is deleted once a new one is running.'+
             (!on&&full()?' You’re at the running limit, so the longest-idle session will be stopped.':''):'This deletes the session’s container.')+
-          ' Running processes stop. Installed packages, databases and files outside the project are lost. Project files and shared agent history stay.',
-          verb,()=>action({action:fresh?'freshenup':'checkout',name:r.name,id:r.id},made(fresh?'Fresh container started.':'Session removed.')))
+          (occupied(r)?' <b>It’s '+r.doing+' right now.</b>':'')+' Running processes stop. Installed packages, databases and files outside the project are lost. Project files and shared agent history stay.',
+          verb,()=>action({action:fresh?'freshenup':'checkout',name:r.name,id:r.id,busy:occupied(r)||unsure(r),state:r.state},made(fresh?'Fresh container started.':'Session removed.')))
       }
     })
     return row

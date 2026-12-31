@@ -186,6 +186,27 @@ check "and when it can't see the services" "$(PATH=$W/deafctl:$PATH $C doctor)" 
 systemctl --user stop cathouse-ui; check "and that something is off, also in its report" "$($C doctor --report 2>/dev/null; echo "exit=$?")" "Front desk: is stopped. Advice: cathouse turnon"; systemctl --user start cathouse-ui
 check "its report has nothing private in it" "$(CATHOUSE_ENV=$W/dead $C doctor --report 2>&1 | grep -cE "$HOME|$(hostname)|127.0.0.1|localhost|$(sed -n 's/^ANTHROPIC_AUTH_TOKEN=//p' "$HOME/.config/cathouse/env")|$(id -un)"; echo -)" "0
 -"
+about() { $C ls --json | jq -r --arg f "$W/$1" '.[] | select(.folder == $f) | '"$2"; }
+$C run "$W/plain" claude -p 'RUN: sleep 12' --dangerously-skip-permissions </dev/null >/dev/null 2>&1 & sleep 6
+check "lineup says when one is in use" "$($C lineup | grep "/plain$")" "running, in use"
+check "and which agent, in JSON" "$(about plain '"\(.state) \(.doing) \(.agents[0]) \(.stopsInSeconds)"')" "running in use claude null"; wait $!; sleep 1
+check "and when it's idle, and until when" "$(about plain '"\(.doing) \(.stopsInSeconds > 1700)"')" "idle true"
+incus copy cathouse-base/ready "mybox-$X" </dev/null; incus start "mybox-$X" </dev/null
+python3 -I -c 'import os, pty, subprocess, sys, time
+end, terminal = pty.openpty()
+subprocess.Popen(["incus", "exec", sys.argv[1], "-t", "--", "sleep", "300"], stdin=terminal, stdout=terminal, stderr=terminal, start_new_session=True)
+os.close(terminal); time.sleep(3); os.close(end)' "mybox-$X"   # one of yours, whose window was closed
+"$C" clean >/dev/null; "$C" stop "$W/plain" >/dev/null 2>&1; "$C" start "$W/plain" >/dev/null
+check "cleanup leaves what you run in other containers alone" "$(pgrep -fc "^incus exec mybox-$X ")" "1"; incus delete -f "mybox-$X" </dev/null
+$C run "$W/plain" sleep 20 </dev/null & up "$W/plain"; sleep 1; check "stopping a busy one says so" "$($C stop "$W/plain" 2>&1)" "note: this stops what was running in it"; wait $! 2>/dev/null; "$C" start "$W/plain" >/dev/null
+"$C" stop "$W/plain" 2>/dev/null; $C run "$W/plain" sh -c 'sleep 3; echo finished' </dev/null >"$W/finished" 2>/dev/null & sleep .3
+check "the front desk never removes one that's just starting" "$(CATHOUSE_WAS=stopped $C rm "$W/plain" 2>&1)" "cathouse: that session started working in the meantime. Check it, then try again."
+wait; check "and what it started finishes" "$(cat "$W/finished")" "finished"
+mkdir "$W/slowgh"; printf '#!/bin/sh\nsleep 3\n' >"$W/slowgh/gh"; chmod +x "$W/slowgh/gh"
+PATH=$W/slowgh:$PATH $C run "$W/plain" sh -c 'sleep 2; echo finished' </dev/null >"$W/finished" 2>/dev/null & sleep 1.5
+check "nor stops one that takes long to begin" "$(CATHOUSE_WAS=running $C stop "$W/plain" 2>&1)" "cathouse: that session started working in the meantime. Check it, then try again."
+wait; check "which finishes too" "$(cat "$W/finished")" "finished"
+$C overnight "$W/plain"; check "but not for one that's kept on" "$(about plain '"\(.keptOn) \(.stopsInSeconds)"')" "true null"; $C overnight "$W/plain" off
 check "lineup says what's kept on" "$($C overnight "$W/plain"; $C lineup | grep "/plain$"; $C overnight "$W/plain" off)" "running, kept on"
 check "says when setup didn't finish" "$(CATHOUSE_BASE=cathouse-base/nothing PATH=$W/half:$PATH; mkdir -p "$W/half" "$W/never"; printf '#!/bin/sh\ncase "$*" in "snapshot list cathouse-base"*) exit 0 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/half/incus"; chmod +x "$W/half/incus"; CATHOUSE_BASE=$CATHOUSE_BASE PATH=$PATH $C run "$W/never" true </dev/null 2>&1)" "setup didn't finish"
 check "won't share this computer's system folders" "$(for d in /etc /var /usr/bin /boot; do $C run $d true </dev/null 2>&1; done | grep -c "can't be shared")" "4"
@@ -454,7 +475,8 @@ new "arc$X" "CODEWORD-arc$X" >"$W/a" & new "del$X" "CODEWORD-del$X" >"$W/b" & wa
 T1=$(jq -r .threadId "$W/a"); T2=$(jq -r .threadId "$W/b")
 mark() { python3 -I -c 'import sqlite3,sys; d=sqlite3.connect(sys.argv[1],timeout=20); d.execute(f"update orchestration_v2_projection_threads set {sys.argv[2]}=strftime(\"%Y-%m-%dT%H:%M:%fZ\",\"now\") where thread_id=?",(sys.argv[3],)); d.commit()' "$B/userdata/statev2.sqlite" "$1" "$2"; }
 both() { echo "$(state "$T1"),$(state "$T2")"; }
-before=$(both); mark archived_at "$T1"; CATHOUSE_ARCHIVE_GRACE=600 "$C" clean >/dev/null 2>&1
+ends() { $C ls --json | jq -r --arg s "$($C name "$1")" '.[] | select(.session == $s) | "\(.settled) \(.stopsInSeconds != null) \(.removedInSeconds != null)"'; }   # settled, stops, goes
+before=$(both); mark archived_at "$T1"; check "an archived chat's container is announced to go" "$(ends "$T1") $(ends "$T2")" "null true true null true false"; CATHOUSE_ARCHIVE_GRACE=600 "$C" clean >/dev/null 2>&1
 check "archiving a chat can still be undone" "$before $(both)" "RUNNING,RUNNING RUNNING,RUNNING"
 mark deleted_at "$T2"
 printf '#!/bin/sh\ncase "$1" in delete) echo no >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v incus)" >"$W/bin/incus"
@@ -549,7 +571,9 @@ check "a link in the first message is cloned before the agent starts" "$(jq -r .
 $far/far.git"
 check "lineup names the repository" "$("$C" lineup)" "127.0.0.1/8479/far"
 "$C" clean; check "an open chat keeps its clone" "$(ls -A "$at")" ".git"
-say "$T4" "RUN: echo draft >draft; echo ok" >/dev/null; settle "$T4" "server:auto-settle:$T4:x"; "$C" clean >"$W/kept"
+say "$T4" "RUN: echo draft >draft; echo ok" >/dev/null; settle "$T4" "server:auto-settle:$T4:x"; check "a settled chat's isn't said to only stop" "$(ends "$T4")" "automatic false false"
+"$C" overnight "$T4"; check "but one that's kept on is left alone" "$(ends "$T4")" "null false false"; "$C" overnight "$T4" off
+"$C" clean >"$W/kept"
 check "settled by T3 Code, unsaved work is kept" "$(cat "$at/draft") $(cat "$W/kept")" "draft 127.0.0.1/8479/far: kept, because it has uncommitted changes"
 check "and lineup says why" "$("$C" lineup)" "(settled, kept for uncommitted changes)"
 settle "$T4" "$(cat /proc/sys/kernel/random/uuid)"; "$C" clean >/dev/null

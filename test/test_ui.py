@@ -183,6 +183,26 @@ esac
         self.send(409, action="checkout", name="cathouse-aaaaaaaaaaaa", id="uuid-2")
         self.assertNotIn("delete", (self.folder / "calls").read_text())
 
+    def test_what_sessions_do(self):
+        cli = self.app / "bin/cathouse"   # stands in for the command line, and says how it was called
+        about = dict(session="cathouse-123456789abc", id="uuid-1", doing="idle", idleSeconds=5, stopsInSeconds=60, removedInSeconds=None, settled=None, agents=["claude"],
+                     chat="<b>Fix it</b>", servers=[dict(port=3000, address="http://localhost:3001")])
+        stub = "#!/bin/sh\n" + 'echo "$* was=$CATHOUSE_WAS" >>"$HOME/asked"\n' + 'case "$1" in ls) cat "$HOME/about" ;; *) cat "$HOME/refuses" >&2 && exit 1; exit 0 ;; esac\n'
+        cli.write_text(stub)
+        (self.folder / "about").write_text(json.dumps([about]))
+        room = self.status()["sessions"][0]
+        self.assertEqual([room[key] for key in ("doing", "idle", "stopsIn", "goesIn", "settled", "agents", "chat")], ["idle", 5, 60, None, None, ["claude"], "<b>Fix it</b>"])
+        for other in ("not json", json.dumps([{**about, "id": "another"}]), json.dumps([{"session": "cathouse-123456789abc"}]), "[1]", ""):   # it works without
+            (self.folder / "about").write_text(other)
+            self.assertNotIn("doing", self.status()["sessions"][0])
+        stop = dict(action="lightsout", name="cathouse-123456789abc", id="uuid-1")
+        (self.folder / "refuses").write_text("cathouse: that session started working in the meantime. Check it, then try again.\n")
+        self.assertIn("started working", self.send(409, **stop, busy=False, state="running")["error"])
+        (self.folder / "refuses").unlink()
+        self.send(**stop, busy=True, state="running")   # somebody agreed to it
+        asked = [line for line in (self.folder / "asked").read_text().splitlines() if line.startswith("lightsout")]
+        self.assertEqual([line.rpartition("was=")[2] for line in asked], ["running", ""])
+
     def test_names(self):
         for folder, expected in (
             ("/work/app", ("app", "/work/app", "/work/app")),
