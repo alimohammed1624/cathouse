@@ -250,7 +250,8 @@ pi_node() {
 
 # An older install may lack the raised limits, or not start Incus with the computer. Only asks for sudo if someone is there to answer.
 needs_repair() {
-  [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ] || [ ! -e /etc/sysctl.d/60-cathouse.conf ] || [ ! -e /etc/systemd/system/incus.service.d/cathouse.conf ] ||
+  [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ] || [ "$(cat /proc/sys/kernel/keys/maxkeys 2>/dev/null || echo 2000)" -lt 2000 ] || [ "$(cat /proc/sys/kernel/keys/maxbytes 2>/dev/null || echo 200000)" -lt 200000 ] ||
+    [ ! -e /etc/sysctl.d/60-cathouse.conf ] || [ ! -e /etc/systemd/system/incus.service.d/cathouse.conf ] ||
     ! { systemctl is-enabled -q incus.socket || systemctl is-enabled -q incus.service; } || return 1
   [ "${CATHOUSE_YES:-0}" != 1 ] && has_tty || sudo -n true 2>/dev/null
 }
@@ -372,11 +373,22 @@ main() {
       esac
     fi
   fi
+  # Better to find out now than in the first session.
+  checked() {
+    echo; say "Checking that everything works..."; live=
+    if has_tty && [ "${CATHOUSE_YES:-0}" != 1 ]; then
+      ask "Also have each agent say one word, to be sure? It uses a little of your plan. [Y/n] "
+      case $REPLY in [nN]*) ;; *) live=--live ;; esac
+    fi
+    if "$HOME/.local/bin/cathouse" doctor $live; then opening="Open for business."
+    else opening="Almost open for business. Look at what says NO above, then check again with  cathouse doctor."; fi
+    echo
+  }
   say "Sessions get your GitHub login from gh, if you have it, and the variables you have set. Agents can use and read them. To turn that off:  cathouse frontdesk"
   for agent in claude codex pi opencode; do ! have "$agent" || break; done
   case ":$PATH_BEFORE:" in *":$HOME/.local/bin:"*) ;; *) [ -n "${CATHOUSE_ON_MAC:-}" ] || say "Open a new terminal first, so it can find the cathouse command. If it still can't, add ~/.local/bin to your PATH." ;; esac
   if [ ! -x "$t3" ]; then
-    echo; say "Open for business. Try:  cathouse entertain ~/some/project $agent"
+    checked; say "$opening Try:  cathouse entertain ~/some/project $agent"
     say "Prefer a page to a terminal? Run:  cathouse frontdesk"; return
   fi
   [ "$running" != active ] || say "Restarting T3 Code, which interrupts chats that are working. Terminal sessions carry on."
@@ -386,8 +398,8 @@ main() {
   until link=$("$t3" pair --base-dir "$home" --ttl 1h </dev/null 2>/dev/null | grep -oE 'https?://[^ ]+/pair#[^ ]+' | head -n 1 | sed "${CATHOUSE_ON_MAC:+s#//[^/]*/#//127.0.0.1:3780/#}") && [ -n "$link" ]; do
     tries=$((tries + 1)); [ "$tries" -lt 20 ] || die "the server didn't start. See:  journalctl --user -u cathouse"; sleep 1
   done
-  echo
-  say "Open for business. In T3 Code, go to Settings > Environments > Add environment and paste:"
+  checked
+  say "$opening In T3 Code, go to Settings > Environments > Add environment and paste:"
   echo "  $link"
   say "The link works for an hour. From the terminal, try:  cathouse entertain ~/some/project $agent"
   say "For sessions, settings and sign-in, run:  cathouse frontdesk"

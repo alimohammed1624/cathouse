@@ -21,6 +21,7 @@ if [ -n "$help" ] && [ "$state" != true ]; then   # and it doesn't start anythin
     awk -v c="$([ "$1" != help ] || echo "${2:-}")" '/^  [a-z]/ {n = substr($0, 3, 40); sub(/[<[].*/, "", n); split(n, w, ","); split(w[1], first, " "); split(w[2], second, " "); on = c == "" || first[1] == c || second[1] == c}
       c == "" || /^  / && on {print; found = 1} END {exit c != "" && !found}' || { echo "cathouse: there's no command called $2. See them all with:  cathouse help" >&2; exit 2; }; exit
 fi
+case ${1:-}:$state in doctor:false|housecall:false) printf 'NO   cathouse: is turned off\n       cathouse turnon\n'; exit 1 ;; esac   # it only looks
 [ "$state" = true ] || docker start cathouse >/dev/null || exit 1
 user=$(id -un); run=/run/user/$(id -u); job=/dev/shm/cathouse-$$   # always there, even while the Linux side starts
 # A shell gives what's typed a process group of its own, or without job control the one that it's in itself. What a script runs is in the script's.

@@ -16,6 +16,8 @@
   services stop,    turnoff                stop it, until you start it or restart the computer
   services enable,  everynight             start it by itself, whenever the computer starts
   services disable, byappointment          only start it when you ask
+  doctor,  housecall [--live] [--report]   check everything, and say how to fix what's wrong. --live also asks each agent for one word,
+                                           which uses a little of your plan. --report writes it up for an issue, without anything private
   name <session>                           print the container name
   exec <session> <folder> <command...>     run a command inside it, with this environment's agent settings
   version                                  print the version
@@ -37,7 +39,12 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from http.client import HTTPException
+from urllib.error import HTTPError
+from urllib.parse import quote, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 env = os.environ
 HOME = env["HOME"]
@@ -72,7 +79,7 @@ def load_settings():
         lines = path.read_text(errors="surrogateescape").split("\n")
     except OSError:
         lines = []
-    saved = dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+    saved = dict(line.split("=", 1) for line in lines if re.match(r"[A-Za-z_]\w*=[^\0]*$", line))   # anything else can't be a variable
     SAVED = set(saved)
     T3_HOME = env.get("CATHOUSE_T3_HOME") or saved.get("CATHOUSE_T3_HOME") or T3_HOME
     if any(re.match(r"ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$", key) for key in saved) or os.path.exists(T3_HOME + "/claude/.credentials.json"):
@@ -1418,6 +1425,11 @@ def installed():
     return units
 
 
+def states():
+    """Each service's name, how it's doing, and whether it starts by itself."""
+    return {unit["Id"]: (SERVICES[unit["Id"]], {"active": "running", "inactive": "stopped"}.get(unit["ActiveState"], unit["ActiveState"]), unit["UnitFileState"] == "enabled") for unit in installed()}
+
+
 def services(action):
     names = [unit["Id"] for unit in installed()]
     if action not in ("", "status"):
@@ -1432,16 +1444,312 @@ def services(action):
         systemctl("stop", "cathouse-clean.service")
         note("sessions keep running, but idle ones aren't stopped or removed until you start the services again")
     table = [("SERVICE", "NOW", "STARTS BY ITSELF")]
-    states = installed()
-    for unit in states:
-        table.append((SERVICES[unit["Id"]], {"active": "running", "inactive": "stopped"}.get(unit["ActiveState"], unit["ActiveState"]), "yes" if unit["UnitFileState"] == "enabled" else "no"))
-    columns(table)
+    now = states().values()
+    columns(table + [(name, state, "yes" if by_itself else "no") for name, state, by_itself in now])
     with contextlib.suppress(OSError, ValueError, KeyError):
         last = json.loads((BIN.parent / "update.json").read_text())
         print(f"\n{last['tag']} needs your permission for something on this computer. To install it, run:  cathouse touchup" if last.get("waiting") else
               f"\nThe update to {last['tag']} didn't work, because {last['problem']}. The version before it is back.")
-    if action == "start" and any(unit["ActiveState"] != "active" for unit in states):
+    if action == "start" and any(state != "running" for _, state, _ in now):
         raise Failure("not everything started. See why with:  journalctl --user -u 'cathouse*' -n 50")
+
+
+# ---- What's wrong, and how to fix it. Nothing here changes anything, and no line has an address, name or key in it, as people paste them.
+
+AGENTS = {"claude": ("Claude Code", ["claude", "-p"]), "codex": ("Codex", ["codex", "exec", "--skip-git-repo-check"]), "pi": ("Pi", ["pi", "-p"]), "opencode": ("OpenCode", ["opencode", "run"])}
+AGAIN = "Run the installer again. It repairs this and keeps your sessions"
+ISSUES = "https://github.com/alimohammed1624/cathouse/issues/new"
+
+
+class Stay(HTTPRedirectHandler):   # a key never follows a redirect to somewhere else
+    def redirect_request(self, request, *args):
+        if urlsplit(args[-1])[:2] == urlsplit(request.full_url)[:2]:
+            return super().redirect_request(request, *args)
+
+
+def within(seconds, ask, *args):
+    """Its result, or None if it takes longer in all, as something slow could keep on sending."""
+    said = []
+    asking = threading.Thread(target=lambda: said.append(ask(*args)), daemon=True)
+    asking.start()
+    asking.join(seconds)
+    return said[0] if said else None
+
+
+def replies(url, headers, listing=False):
+    """What's wrong with an address and its key, or None."""
+    why = within(12, lists_models, url, headers, listing)
+    return "takes too long to answer" if why is None else why or None
+
+
+def lists_models(url, headers, listing):
+    """Asks for a list of models, which is free, and says what's wrong, if anything. Not every gateway has one, or gives it to every key, but Pi and OpenCode need it."""
+    missing = "answers, but gives no list of models, which Pi and OpenCode need" if listing else ""
+    if not re.match(r"(?i)https?://[!-.0-~]", url) or not url.isascii():
+        return "isn't a proper address. It has to begin with http:// or https://"
+    try:
+        headers = {**headers, "User-Agent": "cathouse", "Host": urlsplit(url).netloc}   # some check the name
+        if MAC:
+            url = re.sub(r"^(https?://)(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)", r"\1host.docker.internal", url)
+        near = [ProxyHandler({})] if re.match(r"https?://(localhost|127\.|\[::1\]|host\.docker\.internal)", url) else []   # never through a proxy
+        with build_opener(Stay, *near).open(Request(url, headers=headers), timeout=8) as page:
+            found = json.loads(page.read(2**24))
+        models = found.get("data") if isinstance(found, dict) else None
+        return "" if isinstance(models, list) and any(isinstance(model, dict) and model.get("id") for model in models) else missing
+    except HTTPError as error:
+        return "refused the saved key" if error.code == 401 else "" if error.code == 429 else "has a problem of its own" if error.code >= 500 and error.code != 501 else missing
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):   # something came, but no list
+        return missing
+    except UnicodeEncodeError:
+        return "can't be asked, as the saved key has characters that no key has"
+    except (OSError, HTTPException):
+        return "doesn't answer"
+    except ValueError:
+        return "isn't a proper address"
+    except Exception:   # whatever else somebody can think of
+        return "sends something that makes no sense"
+
+
+def serves(host, port):
+    """Whether a page comes from there within some seconds, as it may have just started."""
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        with contextlib.suppress(OSError, ValueError, HTTPException):
+            build_opener(Stay, ProxyHandler({})).open(f"http://{host}:{port}/", timeout=max(1, end - time.monotonic())).close()
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def t3_address():
+    """Where its service was told to listen, which may not be the usual place."""
+    told = subprocess.run(["systemctl", "--user", "show", "-p", "ExecStart", "--value", "cathouse.service"], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+    host, port = re.search(r"--host[ =](\S+)", told), re.search(r"--port[ =](\d+)", told)
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host[1], host[1]) if host else "127.0.0.1"
+    return f"[{host}]" if ":" in host else host, port[1] if port else T3_PORT
+
+
+def own_settings(file, words):
+    """Whether an agent was set up in its own settings instead."""
+    with contextlib.suppress(OSError):
+        return bool(re.search(words, Path(T3_HOME, file).read_text(errors="replace")))
+    return False
+
+
+def has_models(name):
+    """Whether Pi or OpenCode has something to answer with: a key or gateway from here, or a login of its own. They can't use a plan that's for Claude Code or Codex."""
+    return any(env.get(key) for key in ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CATHOUSE_CODEX_URL", "OPENAI_API_KEY")) or (
+        own_settings("pi/auth.json", r":") or own_settings("pi/models.json", r'"apiKey"\s*:\s*"(?!\$CATHOUSE_)') if name == "pi" else
+        '"provider' in env.get("OPENCODE_CONFIG_CONTENT", "") or own_settings("opencode/data/opencode/auth.json", r":") or any(own_settings(path, r'"provider') for path in Path(T3_HOME, "opencode/config/opencode").glob("*.json*")))
+
+
+def access():
+    """How each company's models are reached, and whether that works, as far as asking for free can tell. Not every agent here has to be used, so None if one just isn't set up."""
+    here = lambda *names: any(os.access(BIN / f"{name}-real", os.X_OK) for name in names)
+    settle, listing = "Check it in  cathouse frontdesk", here("pi", "opencode")
+    if here("claude", "pi", "opencode"):
+        base, key, bearer = env.get("ANTHROPIC_BASE_URL"), env.get("ANTHROPIC_API_KEY"), env.get("ANTHROPIC_AUTH_TOKEN")
+        extra = {name.strip(): value.strip() for name, colon, value in (line.partition(":") for line in env.get("ANTHROPIC_CUSTOM_HEADERS", "").replace("\\n", "\n").splitlines()) if colon}
+        both = {**extra, "anthropic-version": "2023-06-01", **({"x-api-key": key} if key else {}), **({"Authorization": f"Bearer {bearer}"} if bearer else {})}
+        if own_settings("claude/settings.json", r"ANTHROPIC_BASE_URL"):   # a key that's saved here may be for that address, so it goes nowhere else
+            yield True, "Claude models", "are set up in Claude Code's own settings", ""
+        elif base:
+            why = replies(base.rstrip("/").removesuffix("/v1") + "/v1/models", both, listing)
+            yield not why, "Anthropic gateway", why or "answers", settle + ", and that it's running"
+        elif key or bearer:
+            why = replies("https://api.anthropic.com/v1/models", both)
+            yield not why, "Anthropic API key", why and f"Anthropic {why}" or "works", settle
+        elif env.get("CLAUDE_CODE_OAUTH_TOKEN") or os.path.exists(T3_HOME + "/claude/.credentials.json"):
+            yield True, "Claude plan", "signed in", ""
+        elif any(name.startswith("CLAUDE_CODE_USE_") and value not in ("", "0") for name, value in env.items()):
+            yield True, "Claude models", "are set up in your variables", ""
+        elif own_settings("claude/settings.json", r"apiKeyHelper|ANTHROPIC_|CLAUDE_CODE_USE_"):
+            yield True, "Claude models", "are set up in Claude Code's own settings", ""
+        elif here("claude"):
+            yield None, "Claude models", "aren't set up", "To use them, sign in or add a key in  cathouse frontdesk"
+    if here("codex", "pi", "opencode"):
+        base, key = env.get("CATHOUSE_CODEX_URL"), env.get("CATHOUSE_CODEX_KEY")
+        if base:
+            own = base.rstrip("/") == "https://api.openai.com/v1"
+            why = replies(base.rstrip("/") + "/models", {"Authorization": f"Bearer {key}"}, listing)
+            yield not why, "OpenAI API key" if own else "OpenAI gateway", why and ("OpenAI " * own + why) or ("works" if own else "answers"), settle + ("" if own else ", and that it's running")
+        elif os.path.exists(T3_HOME + "/codex/auth.json"):
+            yield True, "ChatGPT plan", "signed in", ""
+        elif own_settings("codex/config.toml", r"(?m)^\s*model_provider\s*="):
+            yield True, "OpenAI models", "are set up in Codex's own settings", ""
+        elif here("codex"):
+            yield None, "OpenAI models", "aren't set up", "To use them, sign in or add a key in  cathouse frontdesk"
+
+
+def gives_addresses(bridge):
+    """Whether the service that containers on Incus's own network get their address and names from is there. Another network has its own way."""
+    network = json.loads(incus("query", f"/1.0/networks/{bridge}"))
+    config = network.get("config") or {}
+    if not network.get("managed") or config.get("ipv4.dhcp") == "false" or config.get("ipv4.address") in (None, "", "none"):
+        return True
+    if not os.path.exists("/proc/1/cmdline"):   # this computer hides what others run
+        return True
+    for process in Path("/proc").glob("[0-9]*/cmdline"):
+        with contextlib.suppress(OSError):
+            command = process.read_bytes()
+            if b"dnsmasq" in command and bridge.encode() in command:
+                return True
+    return False
+
+
+def examine(public):
+    """Every check, as whether it's fine, what it's about, what was found, and what to do."""
+    try:
+        version = json.loads(incus("query", "/1.0", timeout=30))["environment"]["server_version"]
+        yield True, "Incus", f"{version} is running", ""
+    except (IncusError, FileNotFoundError, ValueError, KeyError):
+        yield False, "Incus", "can't be reached", "sudo systemctl start incus  or, if that doesn't help, run the installer again"
+        version = None
+    if version:
+        try:
+            made = BASE.partition("/")[2] in incus("snapshot", "list", BASE.partition("/")[0], "-c", "n", "-f", "csv").split()
+        except IncusError:
+            made = False
+        yield made, "Base container", "is ready" if made else "isn't finished", AGAIN
+        try:
+            bridges = [device.get("network") or device.get("parent") for device in json.loads(incus("query", "/1.0/profiles/default"))["devices"].values() if device.get("type") == "nic"]
+            there = bool(bridges) and all(os.path.exists(f"/sys/class/net/{bridge}") for bridge in bridges if bridge)
+            served = there and all(gives_addresses(bridge) for bridge in bridges if bridge)
+            up = there and served and all(int(Path(f"/sys/class/net/{bridge}/flags").read_text(), 16) & 1 for bridge in bridges if bridge)
+            yield up, "Network", "is up" if up else "doesn't work, so sessions can't reach anything" if there else "is missing, so sessions can't start", "sudo systemctl restart incus" if there else AGAIN
+        except (IncusError, OSError, ValueError, KeyError):
+            yield False, "Network", "can't be checked", AGAIN
+        if (pool := storage()) and pool[2]:
+            part = pool[1] / pool[2]
+            yield part < 0.8 or (None if part < 0.95 else False), "Storage", f"{size(pool[1])} of {size(pool[2])} is used", "See which session uses most, and how to make room, with  cathouse lineup"
+        else:
+            yield False, "Storage", "can't be measured", AGAIN
+    else:
+        yield None, "Base container, network and storage", "can't be checked without Incus", "Get that going first"
+    enough = True
+    for limit, least in {"fs/inotify/max_user_instances": 1024, "kernel/keys/maxkeys": 2000, "kernel/keys/maxbytes": 200000}.items():
+        with contextlib.suppress(OSError, ValueError):   # not every Linux has them all
+            enough = enough and int(Path("/proc/sys", limit).read_text()) >= least
+    yield enough, "Linux limits", "are high enough" if enough else "only allow a few containers", AGAIN
+    has_t3 = os.access(env.get("CATHOUSE_T3") or HOME + "/.local/bin/t3", os.X_OK)
+    try:
+        there = states()
+        for unit, name in SERVICES.items():
+            if unit not in there and (has_t3 or unit != "cathouse.service") and not (MAC and unit == "cathouse-update.timer"):   # there, the Mac itself has that one
+                yield False, name[0].upper() + name[1:], "isn't set up", AGAIN
+        for unit, (name, state, _) in there.items():
+            if silent := unit == "cathouse.service" and state == "running" and not within(12, serves, *t3_address()):
+                state = "running, but doesn't answer"
+            yield state == "running", name[0].upper() + name[1:], f"is {state}", ("systemctl --user restart cathouse" if silent else "cathouse turnon") + "  or see why with  journalctl --user -u " + unit.partition(".")[0]
+    except Failure as error:
+        missing = "aren't set up" in str(error)
+        yield False, "Background services", "aren't set up" if missing else "can't be checked", AGAIN if missing else "Log in as yourself, not with su or sudo, and try again"
+    found = [name for name in AGENTS if os.path.lexists(BIN / f"{name}-real")]
+    for name in found:
+        works = os.access(BIN / f"{name}-real", os.X_OK) and (name != "pi" or os.access(BIN / "pi-node", os.X_OK) and os.path.exists(BIN / "pi-package"))
+        yield works, AGENTS[name][0], "is here" if works else "was moved or removed", "Install it, then run the cathouse installer again"
+    if not found:
+        yield False, "Agents", "none was found", "Install Claude Code, Codex, Pi or OpenCode, then run the cathouse installer again"
+    settings = Path(env.get("CATHOUSE_ENV") or HOME + "/.config/cathouse/env")
+    if settings.exists() and not os.access(settings, os.R_OK):
+        yield False, "Settings", "can't be read, so nothing in them works", "Make the file that CATHOUSE_ENV points to readable for you" if env.get("CATHOUSE_ENV") else "chmod 600 ~/.config/cathouse/env"
+    else:
+        ways = list(access())
+        if found and all(fine is None for fine, *_ in ways) and not any(has_models(name) for name in ("pi", "opencode") if name in found):
+            yield False, "Models", "none are set up", "Sign in or add a key in  cathouse frontdesk"
+        else:
+            yield from ways
+    try:
+        last = json.loads((BIN.parent / "update.json").read_text())
+        if last.get("step"):
+            yield None, "Updates", "one is under way", "If it still says so in some hours, run the installer again"
+        elif not last.get("updated") and not last.get("problem"):
+            yield True, "Last update", "nothing to report", ""
+        if last.get("updated"):
+            yield True, "Last update", f"{last['updated']}, on {time.strftime('%Y-%m-%d', time.localtime(last['at']))}", ""
+        if last.get("problem"):
+            yield False, "Updates", f"{last['tag']} " + ("needs your permission" if last.get("waiting") else "didn't work" + f", because {last['problem']}" * (not public)), "cathouse touchup" if last.get("waiting") else "Run the installer yourself, to see more"
+    except FileNotFoundError:
+        yield True, "Last update", "there was none yet", ""
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        yield False, "Last update", "left a record that can't be read", AGAIN
+
+
+def ask_agents(found, public):
+    """Has each agent that has something to answer with answer in a room of its own, which is removed again."""
+    place = BIN.parent / "doctor"
+    if any(name == "Incus" and not fine for fine, name, *_ in found):
+        yield None, "Asking the agents", "has to wait for Incus", ""
+        return
+    unused = {name for fine, name, *_ in found if not fine}
+    able = {"claude": not unused & {"Claude models", "Models"}, "codex": not unused & {"OpenAI models", "Models"}, "pi": has_models("pi"), "opencode": has_models("opencode")}
+    for name, (label, command) in AGENTS.items():
+        if not os.access(BIN / f"{name}-real", os.X_OK):
+            continue
+        if not able[name]:
+            yield None, f"{label}, asked for a word", "wasn't asked, as it has no models set up", ""
+            continue
+        place.mkdir(mode=0o700, exist_ok=True)
+        cwd, gone = Path(os.path.realpath(tempfile.mkdtemp(dir=place, prefix=name + "-"))), False   # never one that somebody else is using
+        if os.isatty(2):
+            print(f"     asking {label}...", end="\r", file=sys.stderr, flush=True)
+        # Ctrl-C is for this one. The others get to finish or undo what they're at, and then the session goes.
+        asked = subprocess.Popen([BIN / "cathouse", "run", cwd, *command, "Reply with only the word: ok"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                 env={**env, "CATHOUSE_EXTRA": "1"}, start_new_session=True)
+        try:
+            answer, errors = asked.communicate(timeout=240)
+            said = next((line.removeprefix("cathouse: ") for line in errors.splitlines() if line.startswith("cathouse: ")), "")
+            works = not asked.returncode and bool(answer.strip())
+        except subprocess.TimeoutExpired:
+            works, said = False, "took longer than four minutes"
+        finally:
+            cut = []   # it stops once that's done
+            before = {number_: signal.signal(number_, lambda received, _: cut.append(received)) for number_ in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                asked.terminate()
+                asked.wait(60)
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run([BIN / "cathouse", "rm", f"folder:{cwd}"], stdin=subprocess.DEVNULL, capture_output=True, timeout=120, start_new_session=True)
+            with contextlib.suppress(Failure):
+                gone = not look(name_of(f"folder:{cwd}"))
+            if gone:
+                shutil.rmtree(cwd, ignore_errors=True)
+            else:
+                note(f"the session that {label} was asked in is still there. Remove it with:  cathouse rm {name_of(f'folder:{cwd}')}")
+            if os.isatty(2):
+                print("\033[K", end="", file=sys.stderr, flush=True)
+            for number_, how in before.items():
+                signal.signal(number_, how)
+            if cut and cut[0] == signal.SIGINT:
+                raise KeyboardInterrupt
+            if cut:
+                stopped(cut[0], None)
+        yield works, f"{label}, asked for a word", "answered" if works else said * (not public) or "didn't answer", f"See what it says with  cathouse entertain <folder> {name}"
+        if not gone:
+            yield False, "Cleaning up", f"the session that {label} was asked in is still there", f"cathouse rm {name_of(f'folder:{cwd}')}"
+
+
+def doctor(live, report):
+    found = []
+    for check in (check for part in (examine(report), ask_agents(found, report) if live else ()) for check in part):
+        found.append(check)
+        if not report:
+            fine, name, text, fix = check
+            print(f"{'ok ' if fine else '-  ' if fine is None else 'NO '}  {name}: {text}" + (f"\n       {fix}" if not fine and fix else ""), flush=True)
+    wrong = sum(fine is False for fine, *_ in found)
+    if not report:
+        print("\nEverything's in order." if not wrong else f"\n{wrong} thing{'s' * (wrong > 1)} to look at. To report a problem with cathouse itself:  cathouse doctor --report")
+        return wrong
+    system = dict(re.findall(r'^(ID|VERSION_ID)="?([^"\n]*)', Path("/etc/os-release").read_text(), re.M))
+    lines = [f"cathouse {(BIN.parent / 'version').read_text().strip()} on {'a Mac, ' if MAC else ''}{system.get('ID', 'Linux')} {system.get('VERSION_ID', '')}, {os.uname().machine}".replace(" ,", ","), ""]
+    lines += [f"- {'ok' if fine else '(note)' if fine is None else '**NO**'} {name}: {text}" + f". Advice: {fix}" * (fine is False and bool(fix)) for fine, name, text, fix in found]
+    text = "\n".join(lines)
+    text = re.sub(r"\b\w+://\S+|\b\d{1,3}(\.\d{1,3}){3}\b", "<address>", text)
+    for private_, instead in ((HOME, "~"), (os.uname().nodename if not MAC else "", "<computer>"), (Path(HOME).name, "<user>")):   # there shouldn't be any
+        text = text if not private_ else re.sub(rf"(?<![\w-]){re.escape(private_)}(?![\w-])", instead, text)
+    print(text)
+    print(f"\nNothing was sent. Read it, then open this to report it, and add what happened:\n{ISSUES}?body={quote('What happened:' + chr(10) * 3 + text)}", file=sys.stderr)
+    return wrong
 
 
 def stopped(received, _):
@@ -1516,6 +1824,10 @@ def main(args):
         if rest:
             raise Usage(f"{command} stands on its own.")
         return services(HOURS[command])
+    if command in ("doctor", "housecall"):   # and so is this
+        if extra := set(rest) - {"--live", "--report"}:
+            raise Usage(f"doctor doesn't know {extra.pop()}. It takes --live and --report.")
+        sys.exit(1 if doctor("--live" in rest, "--report" in rest) else 0)
     if command == "services":   # before Incus is needed, as it may be what's wrong
         if at(0) not in ("", "status", "start", "stop", "enable", "disable") or len(rest) > 1:
             raise Usage("that's  cathouse services  followed by start, stop, enable or disable, or by nothing to see how they're doing.")
