@@ -90,7 +90,7 @@ def serve():
         if answers() or parts[0].poll() is not None:
             break
         time.sleep(0.05)
-    subprocess.run(["xsetroot", "-solid", "#37212b"], env=env)
+    subprocess.run(["xsetroot", "-solid", "#29282f"], env=env)
     # screen.html presses new letters with these held at first, which other programs ignore by themselves
     subprocess.run(["xrdb", "-nocpp", "-merge"], env=env, input=b"*VT100.translations: #override Ctrl Mod4 <KeyPress>: ignore()\n")
     # A letter that the keyboard doesn't have gets a spare key. There are 18, but nobody needs its media keys, except those that Chrome goes back, forward or reloads with, whatever is on them. Some are for write(), the rest is for who watches.
