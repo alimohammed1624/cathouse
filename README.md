@@ -379,7 +379,7 @@ agent there. Apps connect through small wrappers that send each session's work i
 | `shell/codex` | Codex inside containers. Gives it your gateway, however it's started. |
 | `shell/bash` | T3 Code runs this as its shell, so a chat's terminals open inside its container. |
 | `bin/cathouse-update` | Installs new releases, and goes back if one doesn't work. |
-| `bin/cathouse-ui`, `ui/` | The front desk page. |
+| `bin/cathouse-ui`, `ui/` | The front desk page. Its fonts, DM Sans and IBM Plex Mono, are under the SIL Open Font License, which is next to them. |
 | `bin/cathouse-ports` | Makes dev servers inside containers reachable from your browser, and show up in T3 Code under the right chat. |
 | `install.sh` | Prepares the system, then runs `setup.sh`. |
 | `setup.sh` | Builds the base container and sets up the services. |

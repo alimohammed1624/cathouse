@@ -31,7 +31,11 @@ LOGIN = ENV.with_name(ENV.name + ".ui-login")
 T3_HOME = Path(os.getenv("CATHOUSE_T3_HOME", HOME / ".t3-cathouse"))
 T3 = os.getenv("CATHOUSE_T3", str(HOME / ".local/bin/t3"))
 CLI = Path(__file__).resolve().with_name("cathouse")
-PAGE = CLI.parent.parent / "ui/index.html"
+UI = CLI.parent.parent / "ui"
+PAGE = UI / "index.html"
+# The page's look. Anyone who can reach the port may have these, as the page that asks you to sign in uses them too.
+KINDS = {".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2"}
+LOOK = {"/" + file.relative_to(UI).as_posix(): file for file in UI.rglob("*") if file.suffix in KINDS}
 SESSION = r"cathouse-[0-9a-f]{12}"
 OPENAI = "https://api.openai.com/v1"
 ADDRESS = r"https?://[A-Za-z0-9._:/\[\]~-]{1,1024}"
@@ -521,17 +525,14 @@ def action(data):
     return {}
 
 
-STYLE = """<style nonce="NONCE">html{color-scheme:dark;background:#211b20;color:#fff2dc;font:17px/1.6 system-ui,sans-serif}
-html.light{color-scheme:light;background:#f8f4eb;color:#37212b}body{display:grid;place-content:center;min-height:90vh;margin:0 24px}
-h1{font:normal 40px/1.1 Georgia,serif;margin:0}p{max-width:34em}code{font-size:16px}</style>
-<script nonce="NONCE">document.documentElement.classList.toggle('light', localStorage.theme === 'light' ||
-  (localStorage.theme === 'system' && matchMedia('(prefers-color-scheme:light)').matches))</script>"""
 HEAD = """<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">""" + STYLE
-SIGNED_OUT = HEAD + """<title>Signed out · cathouse</title><main><h1>The front desk needs a new link</h1>
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark">
+<link rel="icon" href="/mark.svg"><link rel="stylesheet" href="/nightshift.css" nonce="NONCE"><link rel="stylesheet" href="/frontdesk.css" nonce="NONCE">"""
+SIGNED_OUT = HEAD + """<title>Signed out · cathouse</title><body class="ns fd fd-door"><img src="/cat.svg" alt="">
+<main><h1 class="ns-heading">The front desk needs a new link</h1>
 <p>For your safety, links stop working when cathouse restarts. Open a terminal and run this to get a new one:</p>
-<p><code>cathouse frontdesk</code></p></main></html>"""
-EXCHANGE = HEAD + """<title>Sign in · cathouse</title><p role="status">Opening the front desk…</p>
+<p><code class="ns-code">cathouse frontdesk</code></p></main></body></html>"""
+EXCHANGE = HEAD + """<title>Sign in · cathouse</title><body class="ns fd fd-door"><img src="/cat.svg" alt=""><p role="status">Opening the front desk…</p>
 <script nonce="NONCE">
 addEventListener('hashchange', () => location.reload())   // a newer link, pasted into this tab
 const token = location.hash.slice(1)
@@ -542,7 +543,7 @@ fetch('/login', {method:'POST', headers:{'Content-Type':'application/json'}, bod
     location.replace(data.path)
   }).catch(() => document.querySelector('p').textContent =
     'This link is invalid or expired. Run cathouse frontdesk in a terminal to get a new one.')
-</script></html>"""
+</script></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -554,15 +555,15 @@ class Handler(BaseHTTPRequestHandler):
     def send_error(self, code, *args):
         self.reply(code, {"error": "Request rejected."})
 
-    def reply(self, code, data, cookie=None):
+    def reply(self, code, data, cookie=None, kind=None):
         nonce = secrets.token_urlsafe()
         html = isinstance(data, str)
-        body = (data.replace("NONCE", nonce) if html else json.dumps(data)).encode()
+        body = data if kind else (data.replace("NONCE", nonce) if html else json.dumps(data)).encode()
         self.send_response(code)
-        self.send_header("Content-Type", ("text/html" if html else "application/json") + "; charset=utf-8")
+        self.send_header("Content-Type", kind or ("text/html" if html else "application/json") + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'nonce-{nonce}'; "
-                         f"style-src 'nonce-{nonce}'; connect-src 'self'; img-src data:; "
+                         f"style-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self'; font-src 'self'; "
                          "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -592,6 +593,8 @@ class Handler(BaseHTTPRequestHandler):
         if (self.headers.get_all("Host") != [s.host] or
                 ((post or origins) and origins != ["http://" + s.host])):
             return self.send_error(403)
+        if not post and self.path in LOOK:
+            return self.reply(200, LOOK[self.path].read_bytes(), kind=KINDS[LOOK[self.path].suffix])
         if self.path == "/login":
             if not post:
                 return self.reply(200, EXCHANGE)
