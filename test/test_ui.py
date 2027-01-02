@@ -1,6 +1,7 @@
 """Run with python3 -I test/test_ui.py. No live services, credentials or browser needed."""
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -135,6 +136,24 @@ esac
         self.assertNotIn("unsafe-", csp)
         self.assertIn('nonce="' + csp.split("script-src 'nonce-")[1].split("'")[0] + '"', html)
         self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+
+    def test_look(self):
+        """Every file the pages ask for is there, also before signing in, and nothing else is."""
+        pages = self.request(self.route)[0], self.request("/login")[0], self.request(self.route, expected=401, Cookie="", Accept="text/html")[0]
+        css = (ROOT / "ui/nightshift.css").read_text() + (ROOT / "ui/frontdesk.css").read_text()
+        files = {name for page in pages for name in re.findall(r'(?:href|src)="(/[\w./-]+)"', page)} | {"/" + name for name in re.findall(r'url\("([^"]+)"\)', css)}
+        self.assertGreaterEqual(len(files), 7)
+        for name in files:
+            conn = HTTPConnection(self.host, timeout=5)
+            self.addCleanup(conn.close)
+            conn.request("GET", name)
+            response = conn.getresponse()
+            self.assertEqual((response.status, response.read()), (200, (ROOT / "ui" / name[1:]).read_bytes()), name)
+            self.assertIn(response.headers["Content-Type"], ("text/css", "image/svg+xml", "font/woff2"))
+        for name in ("/index.html", "/../bin/cathouse", "/fonts", "/fonts/", "/fonts/OFL-DM-Sans.txt"):
+            self.request(name, expected=401, Cookie="")
+        self.request("/nightshift.css", {}, 401, Cookie="")
+        self.request("/nightshift.css", expected=403, Host="attacker.test")
 
     def test_models_and_atomic_file(self):
         self.model("claude", method="api", address=None, set=True, login=False)

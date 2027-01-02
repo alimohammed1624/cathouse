@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32"><title>cathouse</title>
+<radialGradient id="spill" gradientUnits="userSpaceOnUse" cx="27" cy="26" r="13"><stop offset=".4" stop-color="#FF66CC"/><stop offset="1" stop-color="#FF66CC" stop-opacity="0"/></radialGradient>
+<rect width="32" height="32" rx="7" fill="#1B1A20"/>
+<g fill="none" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 27H13C7 27 4 23 4 18V5L10 9.5H19L25 5V18" stroke="#BDA9FF"/><path d="M18 27H13C7 27 4 23 4 18V5L10 9.5H19L25 5V18" stroke="url(#spill)"/></g>
+<ellipse cx="10.6" cy="17" rx="2" ry="2.7" fill="#FAF8FF"/><ellipse cx="18.4" cy="17" rx="2" ry="2.7" fill="#FAF8FF"/>
+<circle cx="26" cy="26" r="3.8" fill="#FF66CC"/>
+</svg>
